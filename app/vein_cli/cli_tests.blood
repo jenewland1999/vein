@@ -1,0 +1,24 @@
+namespace vein.cli
+
+test "MCP stdio handler initializes, lists tools, and executes vein_ls and vein_mkdir" {
+    provide { std.sys.MemFs(), std.sys.Env.Empty, std.sys.SystemProcess, vein.core.MacBridge.Memory } {
+        let _ = try { std.sys.Fs.make_dir_all("/proj")? } catch { _ => () }
+        let eng = vein.core.Engine.open_with_config("/proj/config.toml")
+
+        let init = handle_mcp_line(mut eng, r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#, 0i64)
+        assert init is .Some(s) && s.contains("protocolVersion") && s.contains("\"name\":\"vein\"")
+
+        let tools = handle_mcp_line(mut eng, r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#, 0i64)
+        assert tools is .Some(s) && s.contains("vein_bulk_rename") && s.contains("vein_git_status")
+
+        let mk = handle_mcp_line(mut eng, r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"vein_mkdir","arguments":{"parent":"/proj","name":"alpha"}}}"#, 0i64)
+        assert mk is .Some(s) && s.contains("alpha") && s.contains("\"isError\":false")
+
+        let ls = handle_mcp_line(mut eng, r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"vein_ls","arguments":{"path":"/proj","include_git":false}}}"#, 0i64)
+        assert ls is .Some(s) && s.contains("alpha")
+
+        // Notifications without id produce no output
+        let notif = handle_mcp_line(mut eng, r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#, 0i64)
+        assert notif is .None
+    }
+}

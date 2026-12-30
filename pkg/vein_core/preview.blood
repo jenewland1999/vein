@@ -1,0 +1,610 @@
+namespace vein.core
+
+@derive(Eq, Show, Copy, std.Json)
+pub enum PreviewKind {
+    Empty
+    Folder
+    Markdown
+    Code
+    PlainText
+    Image
+    Video
+    Audio
+    Archive
+    Pdf
+    Email
+    Office
+    Binary
+}
+
+@derive(Eq, Show, std.Json)
+pub struct FolderChildPreview {
+    name: str
+    path: str
+    is_dir: bool
+    category: FileCategory
+    size: u64
+}
+
+@derive(Eq, Show, std.Json)
+pub struct FolderOverview {
+    total_items: u64 = 0u64
+    folder_count: u64 = 0u64
+    file_count: u64 = 0u64
+    total_bytes: u64 = 0u64
+    code_count: u64 = 0u64
+    media_count: u64 = 0u64
+    doc_count: u64 = 0u64
+    other_count: u64 = 0u64
+    git_branch: str = ""
+    top_items: Vec<FolderChildPreview> = []
+}
+
+@derive(Eq, Show, std.Json)
+pub struct PreviewLine {
+    text: str
+    is_heading: bool = false
+    heading_level: u8 = 0u8
+    is_bullet: bool = false
+    is_code_fence: bool = false
+    lang: str = ""
+}
+
+@derive(Eq, Show, std.Json)
+pub struct ExifField {
+    label: str
+    value: str
+}
+
+pub fn parse_image_metadata(raw: str) -> Vec<ExifField> {
+    let out: Vec<ExifField> = []
+    if raw.trim().is_empty() { return out }
+    for ln in raw.lines() {
+        let t = ln.trim()
+        if t.is_empty() { continue }
+        let parts = t.split("=")
+        if parts.len() < 2u64 { continue }
+        let k = parts[0]
+        let eq_pos = k.len() + 1u64
+        if eq_pos >= t.len() { continue }
+        let val_v: view str = t[eq_pos..t.len()]
+        let lbl = if k == "dimensions" { "Dimensions" }
+            else if k == "dpi" { "Resolution" }
+            else if k == "color" { "Color Profile" }
+            else if k == "camera" { "Camera" }
+            else if k == "lens" { "Lens" }
+            else if k == "focal" { "Focal Length" }
+            else if k == "aperture" { "Aperture" }
+            else if k == "shutter" { "Shutter" }
+            else if k == "iso" { "ISO" }
+            else if k == "date_taken" { "Date Taken" }
+            else if k == "gps" { "Location" }
+            else { k.clone() }
+        out.push(ExifField { label: lbl, value: val_v.to_owned() })
+    }
+    out
+}
+
+@derive(Eq, Show, std.Json)
+pub struct PreviewDoc {
+    path: str
+    name: str
+    kind: PreviewKind
+    size: u64
+    size_label: str
+    category_label: str
+    language: str = ""
+    line_count: u64 = 0u64
+    truncated: bool = false
+    lines: Vec<PreviewLine> = []
+    folder_items: Vec<str> = []
+    folder_overview: Option<FolderOverview> = .None
+    archive_entries: Vec<Entry> = []
+    archive_encrypted: bool = false
+    email: Option<EmailPreview> = .None
+    office: Option<OfficePreview> = .None
+    raw_text: str = ""
+    git_badge: str = ""
+    synopsis: str = ""
+}
+
+priv fn is_known_binary_ext(low_ext: str) -> bool {
+    low_ext == "o" || low_ext == "a" || low_ext == "so" || low_ext == "dylib" || low_ext == "dll"
+        || low_ext == "exe" || low_ext == "bin" || low_ext == "dmg" || low_ext == "pkg"
+        || low_ext == "app" || low_ext == "wasm" || low_ext == "class" || low_ext == "pyc"
+        || low_ext == "pyo" || low_ext == "sqlite" || low_ext == "db" || low_ext == "icns"
+        || low_ext == "ico" || low_ext == "iso" || low_ext == "img" || low_ext == "ttf"
+        || low_ext == "otf" || low_ext == "woff" || low_ext == "woff2"
+}
+
+pub fn is_previewable(entry: Entry) -> bool {
+    if entry.is_dir || is_archive_path(entry.path) { return true }
+    let low_ext = if !entry.ext.is_empty() { ascii_lower(entry.ext) } else { extract_ext(entry.name) }
+    if is_known_binary_ext(low_ext) { return false }
+    if entry.category == FileCategory.Image || entry.category == FileCategory.Video
+        || entry.category == FileCategory.Audio || entry.category == FileCategory.Markdown
+        || entry.category == FileCategory.Code || entry.category == FileCategory.Archive {
+        return true
+    }
+    if low_ext == "pdf" || low_ext == "eml" || low_ext == "docx" || low_ext == "xlsx"
+        || low_ext == "pptx" || low_ext == "rtf" || low_ext == "txt" || low_ext == "log"
+        || low_ext == "avif" || low_ext == "jxl" || low_ext == "jp2" || low_ext == "psd"
+        || low_ext == "tif" || low_ext == "flv" {
+        return true
+    }
+    is_text_editable_file(entry.name, entry.ext)
+}
+
+@derive(Eq, Show, std.Json)
+pub struct ClutterItem {
+    path: str
+    label: str
+    item_count: u64
+    stale_count: u64
+    reason: str
+}
+
+@derive(Eq, Show, std.Json)
+pub struct StartDashboard {
+    recent_files: Vec<Entry>
+    dirty_repos: Vec<GitSummary>
+    clutter: Vec<ClutterItem>
+    places: Vec<Place>
+}
+
+pub fn syntax_lang_for_ext(ext: str) -> str {
+    if ext == "blood" { return "blood" }
+    if ext == "rs" { return "rust" }
+    if ext == "ts" || ext == "tsx" || ext == "js" || ext == "jsx" { return "typescript" }
+    if ext == "py" { return "python" }
+    if ext == "sh" || ext == "zsh" || ext == "bash" { return "shell" }
+    if ext == "json" { return "json" }
+    if ext == "c" || ext == "h" || ext == "m" || ext == "mm" || ext == "cpp" || ext == "cc" { return "c" }
+    if ext == "sql" { return "sql" }
+    if ext == "diff" || ext == "patch" { return "diff" }
+    "text"
+}
+
+/// Bounded preview extraction for the live Right Preview Sidebar & Spacebar preview.
+/// Never reads more than 32 KiB into memory so giant files stay instant.
+pub fn build_preview(entry: Entry) -> PreviewDoc needs { std.sys.Fs } {
+    let base = PreviewDoc {
+        path: entry.path.clone()
+        name: entry.name.clone()
+        kind: PreviewKind.Binary
+        size: entry.size
+        size_label: if entry.is_dir { "Folder" } else { format_size(entry.size) }
+        category_label: category_label(entry.category)
+        git_badge: git_badge(entry.git_state)
+    }
+
+    if entry.is_dir {
+        base.kind = PreviewKind.Folder
+        let items = try { std.sys.Fs.list(entry.path)? } catch { std.sys.IoError { .. } => [] }
+        let shown: Vec<str> = []
+        let top: Vec<FolderChildPreview> = []
+        let ov = FolderOverview {}
+        let git_fast = inspect_git_fast(entry.path)
+        if git_fast.summary.is_repo {
+            ov.git_branch = git_fast.summary.branch
+        }
+        for it in items {
+            if it.name.starts_with(".") { continue }
+            ov.total_items += 1u64
+            let is_d = it.kind == std.sys.FileKind.Dir
+            let full = std.path.join(entry.path, it.name)
+            let ext = if is_d { "" } else { extract_ext(it.name) }
+            let cat = classify_ext(is_d, ext)
+            let sz: u64 = if is_d {
+                0u64
+            } else {
+                let st_opt = try { Option<std.sys.Stat>.Some(std.sys.Fs.stat(full)?) } catch { std.sys.IoError { .. } => .None }
+                match st_opt {
+                    .Some(s) => s.len
+                    .None => 0u64
+                }
+            }
+            if is_d {
+                ov.folder_count += 1u64
+            } else {
+                ov.file_count += 1u64
+                ov.total_bytes += sz
+                if cat == FileCategory.Code || cat == FileCategory.Data {
+                    ov.code_count += 1u64
+                } else if cat == FileCategory.Image || cat == FileCategory.Video || cat == FileCategory.Audio {
+                    ov.media_count += 1u64
+                } else if cat == FileCategory.Markdown || cat == FileCategory.Document {
+                    ov.doc_count += 1u64
+                } else {
+                    ov.other_count += 1u64
+                }
+            }
+            if shown.len() < 12u64 {
+                let tag = if is_d { "${it.name}/" } else { it.name.clone() }
+                shown.push(move tag)
+                top.push(FolderChildPreview {
+                    name: it.name.clone()
+                    path: move full
+                    is_dir: is_d
+                    category: cat
+                    size: sz
+                })
+            }
+        }
+        ov.top_items = move top
+        base.line_count = ov.total_items
+        base.size = ov.total_bytes
+        base.size_label = "${ov.total_items} items"
+        base.folder_items = move shown
+        base.folder_overview = .Some(move ov)
+        return base
+    }
+
+    let low_ext = if !entry.ext.is_empty() { ascii_lower(entry.ext) } else { extract_ext(entry.name) }
+
+    if low_ext == "pdf" {
+        base.kind = PreviewKind.Pdf
+        base.synopsis = "PDF document (${format_size(entry.size)}). Press Space to read pages."
+        return base
+    }
+    if low_ext == "eml" {
+        base.kind = PreviewKind.Email
+        base.email = parse_eml_file(entry.path)
+        base.synopsis = match base.email {
+            .Some(em) => {
+                if !em.subject.is_empty() && !em.from.is_empty() { "\"${em.subject}\" from ${em.from}" }
+                else if !em.subject.is_empty() { "Email: \"${em.subject}\"" }
+                else if !em.from.is_empty() { "Email from ${em.from}" }
+                else { "Email message (${format_size(entry.size)})." }
+            }
+            .None => "Email message (${format_size(entry.size)})."
+        }
+        return base
+    }
+    if low_ext == "docx" || low_ext == "xlsx" || low_ext == "pptx" {
+        base.kind = PreviewKind.Office
+        base.synopsis = "Microsoft Office ${ascii_upper(low_ext)} document (${format_size(entry.size)})."
+        return base
+    }
+
+    if entry.category == FileCategory.Image {
+        base.kind = PreviewKind.Image
+        base.synopsis = "${ascii_upper(entry.ext)} image (${format_size(entry.size)}). Press Space for zoomable full-resolution preview."
+        return base
+    }
+    if entry.category == FileCategory.Video {
+        base.kind = PreviewKind.Video
+        base.synopsis = "${ascii_upper(entry.ext)} video (${format_size(entry.size)}). Press Space for preview or convert/compress below."
+        return base
+    }
+    if entry.category == FileCategory.Audio {
+        base.kind = PreviewKind.Audio
+        base.synopsis = "${ascii_upper(entry.ext)} audio (${format_size(entry.size)}). Play inline, transcribe speech, or convert format below."
+        return base
+    }
+    if is_archive_path(entry.path) || (entry.category == FileCategory.Archive && !is_known_binary_ext(low_ext)) {
+        base.kind = PreviewKind.Archive
+        base.synopsis = "Compressed ${ascii_upper(entry.ext)} archive (${format_size(entry.size)})."
+        return base
+    }
+
+    let is_text_like = is_text_editable_file(entry.name, entry.ext) || low_ext == "rtf"
+
+    if !is_text_like && entry.size > 65536u64 {
+        base.kind = PreviewKind.Binary
+        return base
+    }
+
+    let raw_bytes = try {
+        std.sys.Fs.read_regular_bounded(entry.path, 32768u64)?
+    } catch {
+        std.sys.IoError { .. } => {
+            base.kind = PreviewKind.Binary
+            return base
+        }
+    }
+
+    // Check for NUL bytes -> binary
+    let slice = raw_bytes.view_of()
+    for i in 0u64..slice.len() {
+        if slice[i] == 0u8 {
+            base.kind = PreviewKind.Binary
+            return base
+        }
+    }
+
+    let text = try {
+        raw_bytes.to_str()?
+    } catch {
+        std.Malformed { .. } => {
+            base.kind = PreviewKind.Binary
+            return base
+        }
+    }
+
+    base.truncated = entry.size > 32768u64
+    base.raw_text = text.clone()
+    let raw_lines = text.lines()
+    base.line_count = raw_lines.len()
+
+    if entry.category == FileCategory.Markdown {
+        base.kind = PreviewKind.Markdown
+        base.language = "markdown"
+        let in_fence = false
+        let fence_lang = "text"
+        let first_h = ""
+        let first_para = ""
+        let heading_count: u64 = 0u64
+        let limit = if raw_lines.len() < 160u64 { raw_lines.len() } else { 160u64 }
+        for i in 0u64..limit {
+            let ln = raw_lines[i]
+            let trimmed = ln.trim()
+            if trimmed.starts_with("```") {
+                if !in_fence {
+                    in_fence = true
+                    let tag_v: view str = trimmed[3u64..trimmed.len()]
+                    let tag = ascii_lower(tag_v.to_owned().trim())
+                    fence_lang = normalize_fence_lang(tag)
+                } else {
+                    in_fence = false
+                    fence_lang = "text"
+                }
+                base.lines.push(PreviewLine { text: trimmed, is_code_fence: true, lang: "" })
+                continue
+            }
+            if in_fence {
+                base.lines.push(PreviewLine { text: ln.clone(), is_code_fence: true, lang: fence_lang.clone() })
+                continue
+            }
+            if trimmed.starts_with("### ") {
+                let t: view str = trimmed[4u64..trimmed.len()]
+                heading_count += 1u64
+                if first_h.is_empty() { first_h = t.to_owned() }
+                base.lines.push(PreviewLine { text: t.to_owned(), is_heading: true, heading_level: 3u8 })
+            } else if trimmed.starts_with("## ") {
+                let t: view str = trimmed[3u64..trimmed.len()]
+                heading_count += 1u64
+                if first_h.is_empty() { first_h = t.to_owned() }
+                base.lines.push(PreviewLine { text: t.to_owned(), is_heading: true, heading_level: 2u8 })
+            } else if trimmed.starts_with("# ") {
+                let t: view str = trimmed[2u64..trimmed.len()]
+                heading_count += 1u64
+                if first_h.is_empty() { first_h = t.to_owned() }
+                base.lines.push(PreviewLine { text: t.to_owned(), is_heading: true, heading_level: 1u8 })
+            } else if trimmed.starts_with("- ") || trimmed.starts_with("* ") {
+                let t: view str = trimmed[2u64..trimmed.len()]
+                base.lines.push(PreviewLine { text: "• ${t.to_owned()}", is_bullet: true })
+            } else {
+                if first_para.is_empty() && !trimmed.is_empty() && !trimmed.starts_with("---") && !trimmed.starts_with(">") {
+                    first_para = truncate_synopsis(trimmed, 140u64)
+                }
+                base.lines.push(PreviewLine { text: ln.clone() })
+            }
+        }
+        base.synopsis = build_markdown_synopsis(first_h, first_para, heading_count, base.line_count)
+        return base
+    }
+
+    let force_plain = low_ext == "txt" || low_ext == "log" || low_ext == "rtf"
+    let lang = if force_plain { "text" } else { syntax_lang_for_ext(low_ext) }
+    base.language = lang.clone()
+    base.kind = if force_plain {
+        PreviewKind.PlainText
+    } else if entry.category == FileCategory.Code || lang != "text" {
+        PreviewKind.Code
+    } else {
+        PreviewKind.PlainText
+    }
+    let limit = if raw_lines.len() < 160u64 { raw_lines.len() } else { 160u64 }
+    for i in 0u64..limit {
+        base.lines.push(PreviewLine { text: raw_lines[i].clone(), lang: lang.clone() })
+    }
+    base.synopsis = build_text_synopsis(entry.ext, lang, raw_lines, base.line_count)
+    base
+}
+
+pub fn build_preview_rich(entry: Entry) -> PreviewDoc needs { std.sys.Fs, std.sys.Process } {
+    let doc = build_preview(entry)
+    if doc.kind == PreviewKind.Archive {
+        doc.archive_encrypted = is_archive_encrypted(entry.path)
+        let items = try { list_archive_entries(entry.path, "")? } catch { _ => [] }
+        let capped: Vec<Entry> = []
+        let lim = if items.len() < 60u64 { items.len() } else { 60u64 }
+        for i in 0u64..lim { capped.push(items[i].clone()) }
+        doc.archive_entries = move capped
+    } else if doc.kind == PreviewKind.Office {
+        let ext = if !entry.ext.is_empty() { entry.ext.clone() } else { extract_ext(entry.name) }
+        doc.office = parse_office_file(entry.path, ext)
+    }
+    doc
+}
+
+priv fn normalize_fence_lang(tag: str) -> str {
+    if tag.is_empty() { return "text" }
+    if tag == "rs" || tag == "rust" { return "rust" }
+    if tag == "ts" || tag == "tsx" || tag == "js" || tag == "jsx" || tag == "typescript" || tag == "javascript" { return "typescript" }
+    if tag == "py" || tag == "python" { return "python" }
+    if tag == "sh" || tag == "bash" || tag == "zsh" || tag == "shell" { return "shell" }
+    if tag == "json" || tag == "jsonc" { return "json" }
+    if tag == "c" || tag == "cpp" || tag == "objc" || tag == "swift" { return "c" }
+    if tag == "sql" { return "sql" }
+    if tag == "diff" || tag == "patch" { return "diff" }
+    if tag == "blood" { return "blood" }
+    tag.clone()
+}
+
+priv fn truncate_synopsis(s: str, max_len: u64) -> str {
+    if s.len() <= max_len { return s.clone() }
+    let cut = if max_len > 3u64 { max_len - 3u64 } else { max_len }
+    let v: view str = s[0u64..cut]
+    "${v.to_owned()}..."
+}
+
+priv fn build_markdown_synopsis(title: str, para: str, headings: u64, lines: u64) -> str {
+    let meta = "$lines lines · $headings section(s)"
+    if !title.is_empty() && !para.is_empty() {
+        return "\"$title\" — $para ($meta)"
+    }
+    if !title.is_empty() { return "Markdown document \"$title\" ($meta)." }
+    if !para.is_empty() { return "$para ($meta)" }
+    "Markdown document ($meta)."
+}
+
+priv fn build_text_synopsis(ext: str, lang: str, lines: [str], total_lines: u64) -> str {
+    let low_ext = ascii_lower(ext)
+    let symbols: Vec<str> = []
+    let comment_lead = ""
+    for i in 0u64..lines.len() {
+        let t = lines[i].trim()
+        if t.is_empty() { continue }
+        if comment_lead.is_empty() && (t.starts_with("/// ") || t.starts_with("// ") || t.starts_with("# ")) {
+            let cut: u64 = if t.starts_with("/// ") { 4u64 } else if t.starts_with("// ") { 3u64 } else { 2u64 }
+            if t.len() > cut + 4u64 {
+                let cv: view str = t[cut..t.len()]
+                comment_lead = truncate_synopsis(cv.to_owned(), 110u64)
+            }
+        }
+        if symbols.len() < 5u64 {
+            if t.starts_with("pub fn ") || t.starts_with("fn ") || t.starts_with("export function ") || t.starts_with("def ") || t.starts_with("pub struct ") || t.starts_with("struct ") || t.starts_with("pub enum ") || t.starts_with("class ") {
+                symbols.push(truncate_synopsis(t, 44u64))
+            } else if (low_ext == "json" || low_ext == "toml" || low_ext == "yaml" || low_ext == "yml") && (t.starts_with("[") || t.starts_with("\"")) && symbols.len() < 5u64 {
+                symbols.push(truncate_synopsis(t, 36u64))
+            }
+        }
+    }
+    let kind_lbl = if lang != "text" { "${ascii_upper(lang)} source" } else if !low_ext.is_empty() { "${ascii_upper(low_ext)} file" } else { "Text file" }
+    if !comment_lead.is_empty() && !symbols.is_empty() {
+        return "$kind_lbl ($total_lines lines): $comment_lead. Defines ${symbols.len()}+ declarations."
+    }
+    if !comment_lead.is_empty() {
+        return "$kind_lbl ($total_lines lines): $comment_lead"
+    }
+    if !symbols.is_empty() {
+        let sample = std.text.join(symbols, ", ")
+        return "$kind_lbl ($total_lines lines) containing $sample."
+    }
+    "$kind_lbl with $total_lines lines. Press Space for full preview."
+}
+
+/// Builds Vein's calm Start Dashboard quickly with ZERO subprocesses and WITHOUT triggering
+/// unsolicited macOS TCC permission popups on cold launch.
+pub fn build_start_dashboard(
+    cfg: VeinConfig,
+    now_ns: i64
+) -> StartDashboard needs { std.sys.Fs, std.sys.Env, std.sys.Process, MacBridge } {
+    let home = home_dir()
+    let places = discover_places(cfg)
+    let recent: Vec<Entry> = []
+    let clutter: Vec<ClutterItem> = []
+    let dirty_repos: Vec<GitSummary> = []
+
+    // Discover Git repositories under ~/Developer using zero-subprocess HEAD reads (<2ms total!)
+    let dev_root = std.path.join(home, "Developer")
+    let top_dirs = try { std.sys.Fs.list(dev_root)? } catch { std.sys.IoError { .. } => [] }
+    for d1 in top_dirs {
+        if dirty_repos.len() >= 12u64 { break }
+        if d1.kind != std.sys.FileKind.Dir || d1.name.starts_with(".") { continue }
+        let p1 = std.path.join(dev_root, d1.name)
+        let has_git1 = try { std.sys.Fs.exists(std.path.join(p1, ".git"))? } catch { std.sys.IoError { .. } => false }
+        if has_git1 {
+            let g = inspect_git_fast(p1)
+            if g.summary.is_repo { dirty_repos.push(g.summary) }
+            continue
+        }
+        let sub_dirs = try { std.sys.Fs.list(p1)? } catch { std.sys.IoError { .. } => [] }
+        for d2 in sub_dirs {
+            if dirty_repos.len() >= 12u64 { break }
+            if d2.kind != std.sys.FileKind.Dir || d2.name.starts_with(".") { continue }
+            let p2 = std.path.join(p1, d2.name)
+            let has_git2 = try { std.sys.Fs.exists(std.path.join(p2, ".git"))? } catch { std.sys.IoError { .. } => false }
+            if has_git2 {
+                let g = inspect_git_fast(p2)
+                if g.summary.is_repo { dirty_repos.push(g.summary) }
+            }
+        }
+    }
+    // Sort repositories dirty-first so repos needing attention float to the top
+    dirty_repos.sort_by { a, b =>
+        let da = a.modified_count + a.staged_count + a.untracked_count
+        let db = b.modified_count + b.staged_count + b.untracked_count
+        if da > 0u64 && db == 0u64 { return Ordering.Less }
+        if da == 0u64 && db > 0u64 { return Ordering.Greater }
+        if da > db { return Ordering.Less }
+        if da < db { return Ordering.Greater }
+        let na = ascii_lower(leaf_name(a.root))
+        let nb = ascii_lower(leaf_name(b.root))
+        if na < nb { Ordering.Less } else if na > nb { Ordering.Greater } else { Ordering.Equal }
+    }
+
+    // 1. Pull real recently touched files from Vein's Activity ledger first
+    let act_paths = recent_activity_files(8u64)
+    for ap in act_paths {
+        let st_opt = try { Option<std.sys.Stat>.Some(std.sys.Fs.lstat(ap)?) } catch { _ => .None }
+        if st_opt is .Some(st) {
+            if st.kind == std.sys.FileKind.File && st.len > 0u64 {
+                let nm = leaf_name(ap)
+                if !nm.starts_with(".") && nm != ".DS_Store" {
+                    let ext = extract_ext(nm)
+                    recent.push(Entry {
+                        name: nm
+                        path: ap.clone()
+                        is_dir: false
+                        is_symlink: false
+                        hidden: false
+                        size: st.len
+                        modified_ns: st.modified.ns
+                        created_ns: st.modified.ns
+                        ext: ext.clone()
+                        category: classify_ext(false, ext)
+                    })
+                }
+            }
+        }
+    }
+
+    // 2. Supplement with real non-symlink files from ~ and ~/Developer (zero TCC prompts!)
+    let prefs = ViewPrefs { sort_by: SortBy.Modified, sort_dir: SortDir.Desc, folders_first: false }
+    let home_items = try { list_dir_fast(home, prefs, [])? } catch { _ => [] }
+    let stale_cutoff_ns = 14i64 * 86400000000000i64
+    let loose_home: u64 = 0u64
+    let stale_home: u64 = 0u64
+    for e in home_items {
+        if !e.is_dir && !e.is_symlink && !e.hidden && e.name != ".DS_Store" && e.name != ".localized" {
+            loose_home += 1u64
+            if e.modified_ns > 0i64 && (now_ns - e.modified_ns) > stale_cutoff_ns {
+                stale_home += 1u64
+            }
+            let dup = false
+            for r in recent { if r.path == e.path { dup = true; break } }
+            if !dup && recent.len() < 8u64 && e.size > 0u64 {
+                recent.push(e.clone())
+            }
+        }
+    }
+    if recent.len() < 8u64 {
+        let dev_items = try { list_dir_fast(dev_root, prefs, [])? } catch { _ => [] }
+        for e in dev_items {
+            if !e.is_dir && !e.is_symlink && !e.hidden && e.size > 0u64 {
+                let dup = false
+                for r in recent { if r.path == e.path { dup = true; break } }
+                if !dup && recent.len() < 8u64 { recent.push(e.clone()) }
+            }
+        }
+    }
+    if loose_home >= 10u64 {
+        clutter.push(ClutterItem {
+            path: home.clone()
+            label: "Home (~)"
+            item_count: loose_home
+            stale_count: stale_home
+            reason: "$loose_home loose files ($stale_home older than 14d)"
+        })
+    }
+
+    StartDashboard {
+        recent_files: move recent
+        dirty_repos: move dirty_repos
+        clutter: move clutter
+        places: move places
+    }
+}

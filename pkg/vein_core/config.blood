@@ -1,0 +1,821 @@
+namespace vein.core
+
+@derive(Eq, Show, Copy, std.Json)
+pub struct ViewPrefs {
+    mode: ViewMode = ViewMode.Details
+    density: Density = Density.Balanced
+    sort_by: SortBy = SortBy.Name
+    sort_dir: SortDir = SortDir.Asc
+    folders_first: bool = true
+    show_hidden: bool = false
+    preview_open: bool = true
+    theme: ThemeMode = ThemeMode.Dark
+    reduced_motion: bool = false
+    auto_gallery_media: bool = true
+    col_git: bool = true
+    col_kind: bool = true
+    col_size: bool = true
+    col_modified: bool = true
+    col_created: bool = true
+    col_owner: bool = false
+    col_permissions: bool = false
+    col_ext: bool = false
+    gallery_thumb_size: u64 = 180u64
+    gallery_columns: u8 = 4u8
+    scrollbar_mode: ScrollbarMode = ScrollbarMode.Auto
+    date_absolute: bool = false
+    date_format: DateFormat = DateFormat.MediumDMY
+    clock_format: ClockFormat = ClockFormat.Hour24
+    use_relative_recent: bool = true
+    size_exact: bool = false
+    permission_format: PermissionFormat = PermissionFormat.Human
+    icon_theme: IconTheme = IconTheme.Monochrome
+}
+
+@derive(Eq, Show, std.Json)
+pub struct FolderPin {
+    path: str
+    mode: ViewMode
+    density: Density
+    sort_by: SortBy
+    sort_dir: SortDir
+}
+
+@derive(Eq, Show, std.Json)
+pub struct AppRule {
+    ext: str
+    app: str
+}
+
+@derive(Eq, Show, std.Json)
+pub struct FileAppRule {
+    path: str
+    app: str
+}
+
+@derive(Eq, Show, std.Json)
+pub struct AppDefaults {
+    terminal: str = "Ghostty"
+    editor: str = "Visual Studio Code"
+    code_agent: str = "T3 Code (Nightly)"
+    extensions: Vec<AppRule> = []
+    file_rules: Vec<FileAppRule> = []
+}
+
+@derive(Eq, Show, std.Json)
+pub struct VeinConfig {
+    view: ViewPrefs = ViewPrefs {}
+    apps: AppDefaults = AppDefaults {}
+    favorites: Vec<str> = []
+    folder_pins: Vec<FolderPin> = []
+    vault_paths: Vec<str> = []
+    vault_auto_lock_mins: u64 = 15u64
+    vault_require_touch_id: bool = true
+    show_hidden_vaults: bool = false
+    archive_default_action: ArchiveDefaultAction = ArchiveDefaultAction.Browse
+    folder_appearances: Vec<FolderAppearanceRecord> = []
+    open_start_screen: bool = true
+    privacy_mode: bool = false
+    sidebar_width: u64 = 240u64
+    inspector_width: u64 = 320u64
+    theme_preset: str = ""
+}
+
+pub fn default_config() -> VeinConfig needs { MacBridge } {
+    let terminal = if MacBridge.detect_app_installed("Ghostty") {
+        "Ghostty"
+    } else {
+        "Terminal"
+    }
+    let editor = if MacBridge.detect_app_installed("Visual Studio Code") {
+        "Visual Studio Code"
+    } else if MacBridge.detect_app_installed("Zed") {
+        "Zed"
+    } else if MacBridge.detect_app_installed("Cursor") {
+        "Cursor"
+    } else {
+        "TextEdit"
+    }
+    let code_agent = if MacBridge.detect_app_installed("T3 Code (Nightly)") {
+        "T3 Code (Nightly)"
+    } else if MacBridge.detect_app_installed("T3 Code") {
+        "T3 Code"
+    } else {
+        editor.clone()
+    }
+
+    let rules: Vec<AppRule> = []
+    let code_exts = ["md", "markdown", "blood", "rs", "ts", "tsx", "js", "jsx", "py", "go", "json", "toml", "yaml", "yml", "sh", "zsh", "c", "h", "m", "swift"]
+    for ext in code_exts {
+        rules.push(AppRule { ext: ext.clone(), app: editor.clone() })
+    }
+
+    VeinConfig {
+        view: ViewPrefs {}
+        apps: AppDefaults {
+            terminal: move terminal
+            editor: move editor
+            code_agent: move code_agent
+            extensions: move rules
+            file_rules: []
+        }
+        favorites: []
+        folder_pins: []
+        open_start_screen: true
+    }
+}
+
+pub fn config_path() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? "/tmp"
+    std.path.join(std.path.join(home, ".config/vein"), "config.toml")
+}
+
+/// Strict global view preference resolution: always returns the global `cfg.view` unless
+/// the user explicitly opted into pinning a view for `dir_path`.
+pub fn effective_view(cfg: VeinConfig, dir_path: str) -> ViewPrefs {
+    let norm = std.path.normalize(dir_path)
+    for pin in cfg.folder_pins {
+        if std.path.normalize(pin.path) == norm {
+            return ViewPrefs {
+                mode: pin.mode
+                density: pin.density
+                sort_by: pin.sort_by
+                sort_dir: pin.sort_dir
+                folders_first: cfg.view.folders_first
+                show_hidden: cfg.view.show_hidden
+                preview_open: cfg.view.preview_open
+                theme: cfg.view.theme
+                reduced_motion: cfg.view.reduced_motion
+                auto_gallery_media: cfg.view.auto_gallery_media
+                col_git: cfg.view.col_git
+                col_kind: cfg.view.col_kind
+                col_size: cfg.view.col_size
+                col_modified: cfg.view.col_modified
+                col_created: cfg.view.col_created
+                col_owner: cfg.view.col_owner
+                col_permissions: cfg.view.col_permissions
+                col_ext: cfg.view.col_ext
+                gallery_thumb_size: cfg.view.gallery_thumb_size
+                gallery_columns: cfg.view.gallery_columns
+                scrollbar_mode: cfg.view.scrollbar_mode
+                date_absolute: cfg.view.date_absolute
+                date_format: cfg.view.date_format
+                clock_format: cfg.view.clock_format
+                use_relative_recent: cfg.view.use_relative_recent
+                size_exact: cfg.view.size_exact
+                permission_format: cfg.view.permission_format
+                icon_theme: cfg.view.icon_theme
+            }
+        }
+    }
+    cfg.view
+}
+
+pub fn is_folder_pinned(cfg: VeinConfig, dir_path: str) -> bool {
+    let norm = std.path.normalize(dir_path)
+    for pin in cfg.folder_pins {
+        if std.path.normalize(pin.path) == norm { return true }
+    }
+    false
+}
+
+pub fn pin_folder_view(mut cfg: VeinConfig, dir_path: str, prefs: ViewPrefs) {
+    let norm = std.path.normalize(dir_path)
+    for i in 0u64..cfg.folder_pins.len() {
+        if std.path.normalize(cfg.folder_pins[i].path) == norm {
+            cfg.folder_pins[i] = FolderPin {
+                path: norm
+                mode: prefs.mode
+                density: prefs.density
+                sort_by: prefs.sort_by
+                sort_dir: prefs.sort_dir
+            }
+            return
+        }
+    }
+    cfg.folder_pins.push(FolderPin {
+        path: norm
+        mode: prefs.mode
+        density: prefs.density
+        sort_by: prefs.sort_by
+        sort_dir: prefs.sort_dir
+    })
+}
+
+pub fn unpin_folder_view(mut cfg: VeinConfig, dir_path: str) -> bool {
+    let norm = std.path.normalize(dir_path)
+    let next: Vec<FolderPin> = []
+    let removed = false
+    for pin in cfg.folder_pins {
+        if std.path.normalize(pin.path) == norm {
+            removed = true
+        } else {
+            next.push(pin.clone())
+        }
+    }
+    cfg.folder_pins = move next
+    removed
+}
+
+priv fn normalize_ext_key(ext: str) -> str {
+    let t = ext.trim()
+    if t.starts_with(".") && t.len() > 1u64 {
+        let sub: view str = t[1u64..t.len()]
+        return ascii_lower(sub.to_owned())
+    }
+    ascii_lower(t)
+}
+
+pub fn set_file_app_rule(mut cfg: VeinConfig, file_path: str, app: str) {
+    let norm = std.path.normalize(file_path)
+    for i in 0u64..cfg.apps.file_rules.len() {
+        if std.path.normalize(cfg.apps.file_rules[i].path) == norm {
+            cfg.apps.file_rules[i].path = norm
+            cfg.apps.file_rules[i].app = app.clone()
+            return
+        }
+    }
+    cfg.apps.file_rules.push(FileAppRule { path: norm, app: app.clone() })
+}
+
+pub fn remove_file_app_rule(mut cfg: VeinConfig, file_path: str) {
+    let norm = std.path.normalize(file_path)
+    let next: Vec<FileAppRule> = []
+    for r in cfg.apps.file_rules {
+        if std.path.normalize(r.path) != norm {
+            next.push(r.clone())
+        }
+    }
+    cfg.apps.file_rules = move next
+}
+
+pub fn remove_ext_app_rule(mut cfg: VeinConfig, ext: str) {
+    let low = normalize_ext_key(ext)
+    let next: Vec<AppRule> = []
+    for r in cfg.apps.extensions {
+        if normalize_ext_key(r.ext) != low {
+            next.push(r.clone())
+        }
+    }
+    cfg.apps.extensions = move next
+}
+
+pub fn resolve_app_for_path(cfg: VeinConfig, path: str) -> Option<str> {
+    let norm = std.path.normalize(path)
+    for frule in cfg.apps.file_rules {
+        if std.path.normalize(frule.path) == norm && !frule.app.is_empty() {
+            return .Some(frule.app.clone())
+        }
+    }
+    let ext = extract_ext(leaf_name(norm))
+    if ext.is_empty() { return .None }
+    for rule in cfg.apps.extensions {
+        if normalize_ext_key(rule.ext) == ext && !rule.app.is_empty() {
+            return .Some(rule.app.clone())
+        }
+    }
+    .None
+}
+
+pub fn resolve_app_for_file(cfg: VeinConfig, session_rules: Map<str, str>, path: str) -> Option<str> {
+    let norm = std.path.normalize(path)
+    for frule in cfg.apps.file_rules {
+        if std.path.normalize(frule.path) == norm && !frule.app.is_empty() {
+            return .Some(frule.app.clone())
+        }
+    }
+    if session_rules.lookup(norm) is .Some(sapp) {
+        if !sapp.is_empty() { return .Some(sapp) }
+    }
+    let ext = extract_ext(leaf_name(norm))
+    if !ext.is_empty() {
+        if session_rules.lookup(ext) is .Some(eapp) {
+            if !eapp.is_empty() { return .Some(eapp) }
+        }
+        let dot_ext = ".$ext"
+        if session_rules.lookup(dot_ext) is .Some(dapp) {
+            if !dapp.is_empty() { return .Some(dapp) }
+        }
+        for rule in cfg.apps.extensions {
+            if normalize_ext_key(rule.ext) == ext && !rule.app.is_empty() {
+                return .Some(rule.app.clone())
+            }
+        }
+    }
+    .None
+}
+
+pub fn set_default_app_for_ext(mut cfg: VeinConfig, ext: str, app: str) {
+    let low = normalize_ext_key(ext)
+    if low.is_empty() { return }
+    for i in 0u64..cfg.apps.extensions.len() {
+        if normalize_ext_key(cfg.apps.extensions[i].ext) == low {
+            cfg.apps.extensions[i].ext = low
+            cfg.apps.extensions[i].app = app.clone()
+            return
+        }
+    }
+    cfg.apps.extensions.push(AppRule { ext: low, app: app.clone() })
+}
+
+priv fn view_mode_str(m: ViewMode) -> str {
+    match m {
+        ViewMode.Details => "details"
+        ViewMode.Gallery => "gallery"
+        ViewMode.Grid => "grid"
+    }
+}
+
+priv fn parse_view_mode(s: str) -> ViewMode {
+    if s == "gallery" { return ViewMode.Gallery }
+    if s == "grid" { return ViewMode.Grid }
+    ViewMode.Details
+}
+
+priv fn density_str(d: Density) -> str {
+    match d {
+        Density.Compact => "compact"
+        Density.Balanced => "balanced"
+        Density.Spacious => "spacious"
+        Density.Touch => "touch"
+    }
+}
+
+priv fn parse_density(s: str) -> Density {
+    if s == "compact" { return Density.Compact }
+    if s == "spacious" { return Density.Spacious }
+    if s == "touch" { return Density.Touch }
+    Density.Balanced
+}
+
+priv fn sort_by_str(s: SortBy) -> str {
+    match s {
+        SortBy.Name => "name"
+        SortBy.Modified => "modified"
+        SortBy.Created => "created"
+        SortBy.Size => "size"
+        SortBy.Kind => "kind"
+    }
+}
+
+priv fn parse_sort_by(s: str) -> SortBy {
+    if s == "modified" { return SortBy.Modified }
+    if s == "created" { return SortBy.Created }
+    if s == "size" { return SortBy.Size }
+    if s == "kind" { return SortBy.Kind }
+    SortBy.Name
+}
+
+priv fn scrollbar_mode_str(m: ScrollbarMode) -> str {
+    match m {
+        ScrollbarMode.Auto => "auto"
+        ScrollbarMode.Always => "always"
+        ScrollbarMode.Hidden => "hidden"
+    }
+}
+
+priv fn parse_scrollbar_mode(s: str) -> ScrollbarMode {
+    if s == "always" { return ScrollbarMode.Always }
+    if s == "hidden" { return ScrollbarMode.Hidden }
+    ScrollbarMode.Auto
+}
+
+priv fn date_format_str(f: DateFormat) -> str {
+    match f {
+        DateFormat.Relative => "relative"
+        DateFormat.MediumDMY => "medium_dmy"
+        DateFormat.MediumMDY => "medium_mdy"
+        DateFormat.NumericDMY => "numeric_dmy"
+        DateFormat.NumericMDY => "numeric_mdy"
+        DateFormat.ISO => "iso"
+    }
+}
+
+priv fn parse_date_format(s: str) -> DateFormat {
+    if s == "relative" { return DateFormat.Relative }
+    if s == "medium_mdy" { return DateFormat.MediumMDY }
+    if s == "numeric_dmy" { return DateFormat.NumericDMY }
+    if s == "numeric_mdy" { return DateFormat.NumericMDY }
+    if s == "iso" { return DateFormat.ISO }
+    DateFormat.MediumDMY
+}
+
+priv fn clock_format_str(c: ClockFormat) -> str {
+    match c {
+        ClockFormat.System => "system"
+        ClockFormat.Hour24 => "24h"
+        ClockFormat.Hour12 => "12h"
+    }
+}
+
+priv fn parse_clock_format(s: str) -> ClockFormat {
+    if s == "12h" { return ClockFormat.Hour12 }
+    if s == "system" { return ClockFormat.System }
+    ClockFormat.Hour24
+}
+
+priv fn sort_dir_str(d: SortDir) -> str {
+    match d {
+        SortDir.Asc => "asc"
+        SortDir.Desc => "desc"
+    }
+}
+
+priv fn parse_sort_dir(s: str) -> SortDir {
+    if s == "desc" { SortDir.Desc } else { SortDir.Asc }
+}
+
+priv fn theme_str(t: ThemeMode) -> str {
+    match t {
+        ThemeMode.Dark => "dark"
+        ThemeMode.Light => "light"
+        ThemeMode.Midnight => "midnight"
+        ThemeMode.Graphite => "graphite"
+        ThemeMode.HighContrast => "high_contrast"
+    }
+}
+
+priv fn parse_theme(s: str) -> ThemeMode {
+    if s == "light" { return ThemeMode.Light }
+    if s == "midnight" { return ThemeMode.Midnight }
+    if s == "graphite" { return ThemeMode.Graphite }
+    if s == "high_contrast" { return ThemeMode.HighContrast }
+    ThemeMode.Dark
+}
+
+priv fn permission_format_str(f: PermissionFormat) -> str {
+    match f {
+        PermissionFormat.Human => "human"
+        PermissionFormat.Symbolic => "symbolic"
+        PermissionFormat.Octal => "octal"
+    }
+}
+
+priv fn parse_permission_format(s: str) -> PermissionFormat {
+    if s == "symbolic" || s == "rwx" { return PermissionFormat.Symbolic }
+    if s == "octal" { return PermissionFormat.Octal }
+    PermissionFormat.Human
+}
+
+priv fn icon_theme_str(t: IconTheme) -> str {
+    match t {
+        IconTheme.Monochrome => "monochrome"
+        IconTheme.Vivid => "vivid"
+        IconTheme.BrandBadges => "brand_badges"
+    }
+}
+
+priv fn parse_icon_theme(s: str) -> IconTheme {
+    if s == "vivid" { return IconTheme.Vivid }
+    if s == "brand_badges" || s == "brand" { return IconTheme.BrandBadges }
+    IconTheme.Monochrome
+}
+
+priv fn archive_action_str(a: ArchiveDefaultAction) -> str {
+    match a {
+        ArchiveDefaultAction.Browse => "browse"
+        ArchiveDefaultAction.ExtractFolderKeep => "extract_folder_keep"
+        ArchiveDefaultAction.ExtractFolderDelete => "extract_folder_delete"
+        ArchiveDefaultAction.ExtractHereKeep => "extract_here_keep"
+        ArchiveDefaultAction.ExtractHereDelete => "extract_here_delete"
+        ArchiveDefaultAction.AskEveryTime => "ask"
+    }
+}
+
+priv fn parse_archive_action(s: str) -> ArchiveDefaultAction {
+    if s == "extract_folder_keep" { return ArchiveDefaultAction.ExtractFolderKeep }
+    if s == "extract_folder_delete" { return ArchiveDefaultAction.ExtractFolderDelete }
+    if s == "extract_here_keep" { return ArchiveDefaultAction.ExtractHereKeep }
+    if s == "extract_here_delete" { return ArchiveDefaultAction.ExtractHereDelete }
+    if s == "ask" || s == "ask_every_time" { return ArchiveDefaultAction.AskEveryTime }
+    ArchiveDefaultAction.Browse
+}
+
+priv fn escape_toml_str(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 4u64)
+    out.push_byte(34u8)
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if b == 34u8 {
+            out.push_str("\\\"")
+        } else if b == 92u8 {
+            out.push_str("\\\\")
+        } else if b == 10u8 {
+            out.push_str("\\n")
+        } else if b == 13u8 {
+            out.push_str("\\r")
+        } else if b == 9u8 {
+            out.push_str("\\t")
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.push_byte(34u8)
+    out.to_str() ?? "\"\""
+}
+
+pub fn encode_config_toml(cfg: VeinConfig) -> str {
+    let b = std.bytes.Bytes.with_capacity(1024u64)
+    b.push_str("# Vein configuration — Vein-owned view preferences & default app rules\n")
+    b.push_str("open_start_screen = ${if cfg.open_start_screen { "true" } else { "false" }}\n")
+    b.push_str("privacy_mode = ${if cfg.privacy_mode { "true" } else { "false" }}\n")
+    b.push_str("sidebar_width = ${cfg.sidebar_width}\n")
+    b.push_str("inspector_width = ${cfg.inspector_width}\n")
+    b.push_str("vault_auto_lock_mins = ${cfg.vault_auto_lock_mins}\n")
+    b.push_str("vault_require_touch_id = ${if cfg.vault_require_touch_id { "true" } else { "false" }}\n")
+    b.push_str("show_hidden_vaults = ${if cfg.show_hidden_vaults { "true" } else { "false" }}\n")
+    b.push_str("archive_default_action = ${escape_toml_str(archive_action_str(cfg.archive_default_action))}\n")
+    b.push_str("theme_preset = ${escape_toml_str(cfg.theme_preset)}\n\n")
+
+    if !cfg.favorites.is_empty() {
+        b.push_str("favorites = [\n")
+        for fav in cfg.favorites {
+            b.push_str("  ${escape_toml_str(fav)},\n")
+        }
+        b.push_str("]\n\n")
+    }
+
+    if !cfg.vault_paths.is_empty() {
+        b.push_str("vault_paths = [\n")
+        for vp in cfg.vault_paths {
+            b.push_str("  ${escape_toml_str(vp)},\n")
+        }
+        b.push_str("]\n\n")
+    }
+
+    b.push_str("[view]\n")
+    b.push_str("mode = ${escape_toml_str(view_mode_str(cfg.view.mode))}\n")
+    b.push_str("density = ${escape_toml_str(density_str(cfg.view.density))}\n")
+    b.push_str("sort_by = ${escape_toml_str(sort_by_str(cfg.view.sort_by))}\n")
+    b.push_str("sort_dir = ${escape_toml_str(sort_dir_str(cfg.view.sort_dir))}\n")
+    b.push_str("folders_first = ${if cfg.view.folders_first { "true" } else { "false" }}\n")
+    b.push_str("show_hidden = ${if cfg.view.show_hidden { "true" } else { "false" }}\n")
+    b.push_str("preview_open = ${if cfg.view.preview_open { "true" } else { "false" }}\n")
+    b.push_str("theme = ${escape_toml_str(theme_str(cfg.view.theme))}\n")
+    b.push_str("reduced_motion = ${if cfg.view.reduced_motion { "true" } else { "false" }}\n")
+    b.push_str("auto_gallery_media = ${if cfg.view.auto_gallery_media { "true" } else { "false" }}\n")
+    b.push_str("col_git = ${if cfg.view.col_git { "true" } else { "false" }}\n")
+    b.push_str("col_kind = ${if cfg.view.col_kind { "true" } else { "false" }}\n")
+    b.push_str("col_size = ${if cfg.view.col_size { "true" } else { "false" }}\n")
+    b.push_str("col_modified = ${if cfg.view.col_modified { "true" } else { "false" }}\n")
+    b.push_str("col_created = ${if cfg.view.col_created { "true" } else { "false" }}\n")
+    b.push_str("col_owner = ${if cfg.view.col_owner { "true" } else { "false" }}\n")
+    b.push_str("col_permissions = ${if cfg.view.col_permissions { "true" } else { "false" }}\n")
+    b.push_str("col_ext = ${if cfg.view.col_ext { "true" } else { "false" }}\n")
+    b.push_str("gallery_thumb_size = ${cfg.view.gallery_thumb_size}\n")
+    b.push_str("gallery_columns = ${cfg.view.gallery_columns}\n")
+    b.push_str("scrollbar_mode = ${escape_toml_str(scrollbar_mode_str(cfg.view.scrollbar_mode))}\n")
+    b.push_str("date_absolute = ${if cfg.view.date_absolute { "true" } else { "false" }}\n")
+    b.push_str("date_format = ${escape_toml_str(date_format_str(cfg.view.date_format))}\n")
+    b.push_str("clock_format = ${escape_toml_str(clock_format_str(cfg.view.clock_format))}\n")
+    b.push_str("use_relative_recent = ${if cfg.view.use_relative_recent { "true" } else { "false" }}\n")
+    b.push_str("size_exact = ${if cfg.view.size_exact { "true" } else { "false" }}\n")
+    b.push_str("permission_format = ${escape_toml_str(permission_format_str(cfg.view.permission_format))}\n")
+    b.push_str("icon_theme = ${escape_toml_str(icon_theme_str(cfg.view.icon_theme))}\n\n")
+
+    b.push_str("[apps]\n")
+    b.push_str("terminal = ${escape_toml_str(cfg.apps.terminal)}\n")
+    b.push_str("editor = ${escape_toml_str(cfg.apps.editor)}\n")
+    b.push_str("code_agent = ${escape_toml_str(cfg.apps.code_agent)}\n\n")
+
+    b.push_str("[apps.extensions]\n")
+    for rule in cfg.apps.extensions {
+        b.push_str("${escape_toml_str(rule.ext)} = ${escape_toml_str(rule.app)}\n")
+    }
+    b.push_str("\n")
+
+    if !cfg.apps.file_rules.is_empty() {
+        b.push_str("[apps.files]\n")
+        for frule in cfg.apps.file_rules {
+            b.push_str("${escape_toml_str(frule.path)} = ${escape_toml_str(frule.app)}\n")
+        }
+        b.push_str("\n")
+    }
+
+    for rec in cfg.folder_appearances {
+        b.push_str("[[folder_appearances]]\n")
+        b.push_str("path = ${escape_toml_str(rec.path)}\n")
+        b.push_str("color = ${rec.color}\n")
+        b.push_str("symbol = ${escape_toml_str(rec.symbol)}\n")
+        b.push_str("description = ${escape_toml_str(rec.description)}\n")
+        b.push_str("generated = ${if rec.generated { "true" } else { "false" }}\n\n")
+    }
+
+    for pin in cfg.folder_pins {
+        b.push_str("[[folder_pins]]\n")
+        b.push_str("path = ${escape_toml_str(pin.path)}\n")
+        b.push_str("mode = ${escape_toml_str(view_mode_str(pin.mode))}\n")
+        b.push_str("density = ${escape_toml_str(density_str(pin.density))}\n")
+        b.push_str("sort_by = ${escape_toml_str(sort_by_str(pin.sort_by))}\n")
+        b.push_str("sort_dir = ${escape_toml_str(sort_dir_str(pin.sort_dir))}\n\n")
+    }
+
+    b.to_str() ?? ""
+}
+
+pub fn decode_config_toml(text: str, base: VeinConfig) -> VeinConfig fails { VeinError } {
+    let doc = try {
+        toml.parse(text)?
+    } catch {
+        toml.Error { msg, .. } => fail VeinError.InvalidInput { detail: "Invalid config.toml: $msg" }
+    }
+    let cfg = base.clone()
+    if doc.get_bool("open_start_screen") is .Some(v) {
+        cfg.open_start_screen = v
+    }
+    if doc.get_bool("privacy_mode") is .Some(v) {
+        cfg.privacy_mode = v
+    } else if doc.get_bool("streamer_mode") is .Some(v) {
+        cfg.privacy_mode = v
+    }
+    if doc.get_int("sidebar_width") is .Some(v) {
+        if v >= 160i64 && v <= 420i64 { cfg.sidebar_width = v.to_u64() }
+    }
+    if doc.get_int("inspector_width") is .Some(v) {
+        if v >= 240i64 && v <= 700i64 { cfg.inspector_width = v.to_u64() }
+    }
+    if doc.get_int("vault_auto_lock_mins") is .Some(v) {
+        if v >= 0i64 && v <= 1440i64 { cfg.vault_auto_lock_mins = v.to_u64() }
+    }
+    if doc.get_bool("vault_require_touch_id") is .Some(v) {
+        cfg.vault_require_touch_id = v
+    }
+    if doc.get_bool("show_hidden_vaults") is .Some(v) {
+        cfg.show_hidden_vaults = v
+    }
+    if doc.get_str("archive_default_action") is .Some(s) {
+        cfg.archive_default_action = parse_archive_action(s)
+    }
+    if doc.get_str("theme_preset") is .Some(s) {
+        cfg.theme_preset = s
+    }
+    if doc.get_table("view") is .Some(vt) {
+        if vt.get_str("mode") is .Some(s) { cfg.view.mode = parse_view_mode(s) }
+        if vt.get_str("density") is .Some(s) { cfg.view.density = parse_density(s) }
+        if vt.get_str("sort_by") is .Some(s) { cfg.view.sort_by = parse_sort_by(s) }
+        if vt.get_str("sort_dir") is .Some(s) { cfg.view.sort_dir = parse_sort_dir(s) }
+        if vt.get_bool("folders_first") is .Some(v) { cfg.view.folders_first = v }
+        if vt.get_bool("show_hidden") is .Some(v) { cfg.view.show_hidden = v }
+        if vt.get_bool("preview_open") is .Some(v) { cfg.view.preview_open = v }
+        if vt.get_str("theme") is .Some(s) { cfg.view.theme = parse_theme(s) }
+        if vt.get_bool("reduced_motion") is .Some(v) { cfg.view.reduced_motion = v }
+        if vt.get_bool("auto_gallery_media") is .Some(v) { cfg.view.auto_gallery_media = v }
+        if vt.get_bool("col_git") is .Some(v) { cfg.view.col_git = v }
+        if vt.get_bool("col_kind") is .Some(v) { cfg.view.col_kind = v }
+        if vt.get_bool("col_size") is .Some(v) { cfg.view.col_size = v }
+        if vt.get_bool("col_modified") is .Some(v) { cfg.view.col_modified = v }
+        if vt.get_bool("col_created") is .Some(v) { cfg.view.col_created = v }
+        if vt.get_bool("col_owner") is .Some(v) { cfg.view.col_owner = v }
+        if vt.get_bool("col_permissions") is .Some(v) { cfg.view.col_permissions = v }
+        if vt.get_bool("col_ext") is .Some(v) { cfg.view.col_ext = v }
+        if vt.get_int("gallery_thumb_size") is .Some(v) {
+            if v >= 100i64 && v <= 360i64 { cfg.view.gallery_thumb_size = v.to_u64() }
+        }
+        if vt.get_int("gallery_columns") is .Some(v) {
+            if v >= 2i64 && v <= 8i64 { cfg.view.gallery_columns = v.to_u8() }
+        }
+        if vt.get_str("scrollbar_mode") is .Some(s) { cfg.view.scrollbar_mode = parse_scrollbar_mode(s) }
+        if vt.get_bool("date_absolute") is .Some(v) { cfg.view.date_absolute = v }
+        if vt.get_str("date_format") is .Some(s) { cfg.view.date_format = parse_date_format(s) }
+        if vt.get_str("clock_format") is .Some(s) { cfg.view.clock_format = parse_clock_format(s) }
+        if vt.get_bool("use_relative_recent") is .Some(v) { cfg.view.use_relative_recent = v }
+        if vt.get_bool("size_exact") is .Some(v) { cfg.view.size_exact = v }
+        if vt.get_str("permission_format") is .Some(s) { cfg.view.permission_format = parse_permission_format(s) }
+        if vt.get_str("icon_theme") is .Some(s) { cfg.view.icon_theme = parse_icon_theme(s) }
+    }
+    if doc.get_table("apps") is .Some(at) {
+        if at.get_str("terminal") is .Some(s) { cfg.apps.terminal = s }
+        if at.get_str("editor") is .Some(s) { cfg.apps.editor = s }
+        if at.get_str("code_agent") is .Some(s) { cfg.apps.code_agent = s }
+        if at.get_table("extensions") is .Some(et) {
+            let parsed_rules: Vec<AppRule> = []
+            match et {
+                toml.Value.Table { entries } => {
+                    for pair in entries {
+                        match pair.value {
+                            toml.Value.Str { v } => {
+                                parsed_rules.push(AppRule { ext: pair.key.clone(), app: v.clone() })
+                            }
+                            _ => ()
+                        }
+                    }
+                }
+                _ => ()
+            }
+            if !parsed_rules.is_empty() {
+                cfg.apps.extensions = move parsed_rules
+            }
+        }
+        if at.get_table("files") is .Some(ft) {
+            let parsed_files: Vec<FileAppRule> = []
+            match ft {
+                toml.Value.Table { entries } => {
+                    for pair in entries {
+                        match pair.value {
+                            toml.Value.Str { v } => {
+                                parsed_files.push(FileAppRule { path: pair.key.clone(), app: v.clone() })
+                            }
+                            _ => ()
+                        }
+                    }
+                }
+                _ => ()
+            }
+            cfg.apps.file_rules = move parsed_files
+        }
+    }
+    if doc.get_array("favorites") is .Some(arr) {
+        let favs: Vec<str> = []
+        for item in arr {
+            match item {
+                toml.Value.Str { v } => favs.push(v.clone())
+                _ => ()
+            }
+        }
+        cfg.favorites = move favs
+    }
+    if doc.get_array("vault_paths") is .Some(arr) {
+        let vps: Vec<str> = []
+        for item in arr {
+            match item {
+                toml.Value.Str { v } => vps.push(v.clone())
+                _ => ()
+            }
+        }
+        cfg.vault_paths = move vps
+    }
+    if doc.get_array("folder_appearances") is .Some(arr) {
+        let apps: Vec<FolderAppearanceRecord> = []
+        for item in arr {
+            match item {
+                toml.Value.Table { .. } => {
+                    if item.get_str("path") is .Some(p) {
+                        let c = item.get_int("color") ?? 0i64
+                        let col = if c >= 0i64 && c <= 8i64 { c.to_u8() } else { 0u8 }
+                        apps.push(FolderAppearanceRecord {
+                            path: p
+                            color: col
+                            symbol: item.get_str("symbol") ?? ""
+                            description: item.get_str("description") ?? ""
+                            generated: item.get_bool("generated") ?? false
+                        })
+                    }
+                }
+                _ => ()
+            }
+        }
+        cfg.folder_appearances = move apps
+    }
+    if doc.get_array("folder_pins") is .Some(arr) {
+        let pins: Vec<FolderPin> = []
+        for item in arr {
+            match item {
+                toml.Value.Table { .. } => {
+                    if item.get_str("path") is .Some(p) {
+                        pins.push(FolderPin {
+                            path: p
+                            mode: parse_view_mode(item.get_str("mode") ?? "details")
+                            density: parse_density(item.get_str("density") ?? "balanced")
+                            sort_by: parse_sort_by(item.get_str("sort_by") ?? "name")
+                            sort_dir: parse_sort_dir(item.get_str("sort_dir") ?? "asc")
+                        })
+                    }
+                }
+                _ => ()
+            }
+        }
+        cfg.folder_pins = move pins
+    }
+    cfg
+}
+
+pub fn load_config_at(path: str) -> VeinConfig needs { std.sys.Fs, MacBridge } {
+    let base = default_config()
+    let text = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { .. } => return base
+        std.Malformed { .. } => return base
+    }
+    try {
+        decode_config_toml(text, base.clone())?
+    } catch {
+        _ => base
+    }
+}
+
+pub fn save_config_at(path: str, cfg: VeinConfig) needs { std.sys.Fs } fails { VeinError } {
+    if parent_dir(path) is .Some(dir) {
+        try {
+            std.sys.Fs.make_dir_all(dir)?
+        } catch {
+            std.sys.IoError { kind, path: ep } => fail from_io_error(std.sys.IoError { kind, path: ep })
+        }
+    }
+    let text = encode_config_toml(cfg)
+    try {
+        std.sys.Fs.write_atomic(path, std.bytes.of_str(text))?
+    } catch {
+        std.sys.IoError { kind, path: ep } => fail from_io_error(std.sys.IoError { kind, path: ep })
+    }
+}

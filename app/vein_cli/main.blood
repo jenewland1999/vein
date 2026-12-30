@@ -1,0 +1,301 @@
+namespace vein.cli
+
+@derive(Eq, Show, std.Json)
+priv struct DaemonDiscovery {
+    host: str
+    port: u16
+    token: str
+}
+
+@derive(Eq, Show, std.Json)
+priv struct DaemonReq {
+    jsonrpc: str = "2.0"
+    id: i64 = 1i64
+    token: str
+    method: str
+    params_raw: str
+}
+
+priv fn println(s: str) needs { std.sys.Stdio } {
+    let line = "$s\n"
+    let _ = try { std.sys.Stdio.write_out(std.bytes.of_str(line).view_of())? } catch { std.sys.IoError { .. } => () }
+}
+
+/// Attempts to talk to a live `veind` instance over authenticated loopback TCP.
+/// Returns `.None` if `veind` is not running so CLI transparently falls back to embedded engine.
+priv fn try_call_daemon(method: str, params_json: str) -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.Net } {
+    let home = std.sys.Env.var("HOME") ?? return .None
+    let disc_path = std.path.join(std.path.join(home, "Library/Application Support/Vein"), "daemon.json")
+    let raw = try { std.sys.Fs.read_text(disc_path)? } catch { std.sys.IoError { .. } => return .None, std.Malformed { .. } => return .None }
+    let disc = try { std.json.decode<DaemonDiscovery>(raw)? } catch { std.json.Bad { .. } => return .None }
+
+    let addr = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, disc.port)
+    let fd = try {
+        std.sys.Net.connect(addr, .None)?
+    } catch {
+        std.sys.IoError { .. } => return .None
+    }
+    defer { let _ = try { std.sys.Net.close(move fd)? } catch { std.sys.IoError { .. } => () } }
+
+    let req = DaemonReq { token: disc.token, method: method.clone(), params_raw: params_json.clone() }
+    let wire = "${std.json.encode(req)}\n"
+    let sent = try { std.sys.Net.send(fd, std.bytes.of_str(wire).view_of())?; true } catch { std.sys.IoError { .. } => false }
+    if !sent { return .None }
+
+    let out = std.bytes.Bytes.with_capacity(2048u64)
+    let chunk = std.bytes.Bytes.with_capacity(2048u64)
+    loop {
+        chunk.clear()
+        let n = try { std.sys.Net.recv_upto(fd, mut chunk, 4096u64)? } catch { std.sys.IoError { .. } => break }
+        if n == 0u64 { break }
+        let v = chunk.view_of()
+        let done = false
+        for i in 0u64..v.len() {
+            if v[i] == 10u8 { done = true; break }
+            out.push_byte(v[i])
+        }
+        if done { break }
+    }
+    let resp = out.to_str() ?? return .None
+    if resp.is_empty() { return .None }
+    .Some(resp)
+}
+
+priv fn has_flag(args: [str], flag: str) -> bool {
+    for a in args { if a == flag { return true } }
+    false
+}
+
+priv fn flag_value(args: [str], flag: str) -> Option<str> {
+    for i in 0u64..args.len() {
+        if args[i] == flag && i + 1u64 < args.len() {
+            return .Some(args[i + 1u64].clone())
+        }
+    }
+    .None
+}
+
+priv fn positional_after(args: [str], start: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let i = start
+    while i < args.len() {
+        let a = args[i]
+        if a == "--find" || a == "--replace" || a == "--prefix" || a == "--suffix" || a == "--case"
+            || a == "--number" || a == "--ext" || a == "--type" || a == "--days" || a == "--app"
+            || a == "--on-conflict" {
+            i += 2u64
+            continue
+        }
+        if a.starts_with("--") {
+            i += 1u64
+            continue
+        }
+        out.push(a.clone())
+        i += 1u64
+    }
+    out
+}
+
+priv fn print_usage() needs { std.sys.Stdio } {
+    println("vein — blazingly fast, developer-first macOS file manager CLI & MCP server")
+    println("")
+    println("Usage:")
+    println("  vein ls [PATH] [--hidden] [--json]")
+    println("  vein search <QUERY> [ROOT] [--subtree] [--ext EXT] [--days 1|7|30] [--json]")
+    println("  vein git [PATH] [--json]")
+    println("  vein preview <PATH> [--json]")
+    println("  vein places [--json]")
+    println("  vein start [--json]")
+    println("  vein mkdir <PARENT> <NAME> [--json]")
+    println("  vein rename <PATH> <NEW_NAME> [--json]")
+    println("  vein bulk-rename [--find A --replace B --prefix P --suffix S --case kebab --number 1 --apply] <PATHS...> [--json]")
+    println("  vein mv <DEST_DIR> <PATHS...> [--on-conflict fail|keep-both|replace|skip] [--json]")
+    println("  vein cp <DEST_DIR> <PATHS...> [--on-conflict fail|keep-both|replace|skip] [--json]")
+    println("  vein trash <PATHS...> [--json]")
+    println("  vein undo [--json]")
+    println("  vein open <PATH> [--app NAME] [--terminal] [--json]")
+    println("  vein config [--json]")
+    println("  vein ui <state|open PATH> [--json]")
+    println("  vein mcp                         Run stdio Model Context Protocol server")
+}
+
+priv fn parse_policy(s: str) -> vein.core.CollisionPolicy {
+    if s == "keep-both" || s == "keep_both" { return vein.core.CollisionPolicy.KeepBoth }
+    if s == "replace" { return vein.core.CollisionPolicy.Replace }
+    if s == "skip" { return vein.core.CollisionPolicy.Skip }
+    vein.core.CollisionPolicy.Fail
+}
+
+priv fn exec_cmd(
+    mut eng: vein.core.Engine,
+    method: str,
+    params_json: str,
+    use_daemon: bool,
+    now_ns: i64
+) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Process, vein.core.MacBridge } fails { vein.core.VeinError } {
+    if use_daemon {
+        if try_call_daemon(method, params_json) is .Some(resp) {
+            return resp
+        }
+    }
+    vein.core.dispatch_rpc(mut eng, method, params_json, now_ns)?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, vein.macos.VeinMacSys, vein.macos.Live } {
+        let args = std.os.args()
+        if args.is_empty() || has_flag(args.view_of(), "--help") || has_flag(args.view_of(), "-h") {
+            print_usage()
+            return 0u8
+        }
+
+        let cmd = args[0]
+        let as_json = has_flag(args.view_of(), "--json")
+        let eng = vein.core.Engine.open()
+        let now_ns = std.sys.Clock.now().to_i64()
+
+        if cmd == "mcp" {
+            return run_mcp_stdio(mut eng)
+        }
+
+        let pos = positional_after(args.view_of(), 1u64)
+        let cwd = std.sys.Env.var("PWD") ?? vein.core.home_dir()
+
+        let out = try {
+            if cmd == "ls" {
+                let target = if pos.is_empty() { cwd.clone() } else { pos[0].clone() }
+                let p = vein.core.LsParams {
+                    path: target
+                    show_hidden: if has_flag(args.view_of(), "--hidden") { .Some(true) } else { .None }
+                    include_git: true
+                }
+                let raw = exec_cmd(mut eng, "vein.ls", std.json.encode(p), false, now_ns)?
+                if as_json {
+                    raw
+                } else {
+                    let res = try { std.json.decode<vein.core.LsResult>(raw)? } catch { std.json.Bad { .. } => return 1u8 }
+                    let buf = std.bytes.Bytes.with_capacity(1024u64)
+                    if res.git.is_repo {
+                        buf.push_str("git: ${res.git.branch} (+${res.git.ahead}/-${res.git.behind} M:${res.git.modified_count} S:${res.git.staged_count} ?:${res.git.untracked_count})\n")
+                    }
+                    for e in res.entries {
+                        let tag = if e.is_dir { "DIR " } else { "FILE" }
+                        let gb = vein.core.git_badge(e.git_state)
+                        let sz = if e.is_dir { "-" } else { vein.core.format_size(e.size) }
+                        buf.push_str("$tag  $sz\t$gb\t${e.name}\n")
+                    }
+                    buf.to_str() ?? ""
+                }
+            } else if cmd == "search" {
+                let query_text = if pos.is_empty() { "" } else { pos[0].clone() }
+                let root = if pos.len() >= 2u64 { pos[1].clone() } else { cwd.clone() }
+                let days_n = std.num.parse_u64(flag_value(args.view_of(), "--days") ?? "0") ?? 0u64
+                let df = if days_n == 1u64 {
+                    vein.core.DateFilter.Today
+                } else if days_n > 1u64 && days_n <= 7u64 {
+                    vein.core.DateFilter.Last7Days
+                } else if days_n > 7u64 {
+                    vein.core.DateFilter.Last30Days
+                } else {
+                    vein.core.DateFilter.Any
+                }
+                let p = vein.core.SearchParams {
+                    root
+                    query: vein.core.SearchQuery {
+                        text: query_text
+                        scope: if has_flag(args.view_of(), "--subtree") { vein.core.SearchScope.Subtree } else { vein.core.SearchScope.CurrentFolder }
+                        ext: flag_value(args.view_of(), "--ext") ?? ""
+                        date_filter: df
+                        include_hidden: has_flag(args.view_of(), "--hidden")
+                    }
+                }
+                exec_cmd(mut eng, "vein.search", std.json.encode(p), false, now_ns)?
+            } else if cmd == "git" {
+                let target = if pos.is_empty() { cwd.clone() } else { pos[0].clone() }
+                exec_cmd(mut eng, "vein.git", std.json.encode(vein.core.PathParam { path: target }), false, now_ns)?
+            } else if cmd == "preview" {
+                let target = if pos.is_empty() { fail vein.core.VeinError.InvalidInput { detail: "Missing path" } } else { pos[0].clone() }
+                exec_cmd(mut eng, "vein.preview", std.json.encode(vein.core.PathParam { path: target }), false, now_ns)?
+            } else if cmd == "places" {
+                exec_cmd(mut eng, "vein.places", "{}", false, now_ns)?
+            } else if cmd == "start" {
+                exec_cmd(mut eng, "vein.start", "{}", false, now_ns)?
+            } else if cmd == "config" {
+                exec_cmd(mut eng, "vein.config.get", "{}", false, now_ns)?
+            } else if cmd == "mkdir" {
+                if pos.len() < 2u64 { fail vein.core.VeinError.InvalidInput { detail: "Usage: vein mkdir <parent> <name>" } }
+                exec_cmd(mut eng, "vein.mkdir", std.json.encode(vein.core.MkdirParams { parent: pos[0].clone(), name: pos[1].clone() }), true, now_ns)?
+            } else if cmd == "rename" {
+                if pos.len() < 2u64 { fail vein.core.VeinError.InvalidInput { detail: "Usage: vein rename <path> <new_name>" } }
+                exec_cmd(mut eng, "vein.rename", std.json.encode(vein.core.RenameParams { path: pos[0].clone(), new_name: pos[1].clone() }), true, now_ns)?
+            } else if cmd == "bulk-rename" {
+                if pos.is_empty() { fail vein.core.VeinError.InvalidInput { detail: "Provide one or more paths" } }
+                let cm_s = flag_value(args.view_of(), "--case") ?? "keep"
+                let cm = if cm_s == "lower" {
+                    vein.core.BulkCaseMode.Lower
+                } else if cm_s == "upper" {
+                    vein.core.BulkCaseMode.Upper
+                } else if cm_s == "kebab" {
+                    vein.core.BulkCaseMode.Kebab
+                } else {
+                    vein.core.BulkCaseMode.Keep
+                }
+                let num_opt: Option<u64> = match flag_value(args.view_of(), "--number") {
+                    .Some(ns) => .Some(std.num.parse_u64(ns) ?? 1u64)
+                    .None => .None
+                }
+                let p = vein.core.BulkRenameParams {
+                    paths: move pos
+                    spec: vein.core.BulkRenameSpec {
+                        find: flag_value(args.view_of(), "--find") ?? ""
+                        replace: flag_value(args.view_of(), "--replace") ?? ""
+                        prefix: flag_value(args.view_of(), "--prefix") ?? ""
+                        suffix: flag_value(args.view_of(), "--suffix") ?? ""
+                        case_mode: cm
+                        number_start: num_opt
+                    }
+                    apply: has_flag(args.view_of(), "--apply")
+                }
+                exec_cmd(mut eng, "vein.bulk_rename", std.json.encode(p), true, now_ns)?
+            } else if cmd == "mv" || cmd == "cp" {
+                if pos.len() < 2u64 { fail vein.core.VeinError.InvalidInput { detail: "Usage: vein $cmd <dest_dir> <sources...>" } }
+                let dest = pos[0].clone()
+                let srcs: Vec<str> = []
+                for i in 1u64..pos.len() { srcs.push(pos[i].clone()) }
+                let pol = parse_policy(flag_value(args.view_of(), "--on-conflict") ?? "fail")
+                let m = if cmd == "mv" { "vein.move" } else { "vein.copy" }
+                exec_cmd(mut eng, m, std.json.encode(vein.core.MoveCopyParams { sources: move srcs, dest_dir: dest, policy: pol }), true, now_ns)?
+            } else if cmd == "trash" {
+                if pos.is_empty() { fail vein.core.VeinError.InvalidInput { detail: "Usage: vein trash <paths...>" } }
+                exec_cmd(mut eng, "vein.trash", std.json.encode(vein.core.TrashParams { paths: move pos }), true, now_ns)?
+            } else if cmd == "undo" {
+                exec_cmd(mut eng, "vein.undo", "{}", true, now_ns)?
+            } else if cmd == "open" {
+                if pos.is_empty() { fail vein.core.VeinError.InvalidInput { detail: "Usage: vein open <path>" } }
+                let p = vein.core.OpenParams {
+                    path: pos[0].clone()
+                    app: flag_value(args.view_of(), "--app")
+                    in_terminal: has_flag(args.view_of(), "--terminal")
+                }
+                exec_cmd(mut eng, "vein.open", std.json.encode(p), true, now_ns)?
+            } else if cmd == "ui" {
+                let sub = if pos.is_empty() { "state" } else { pos[0].clone() }
+                if sub == "open" && pos.len() >= 2u64 {
+                    exec_cmd(mut eng, "vein.ui.navigate", std.json.encode(vein.core.UiNavigateParams { path: pos[1].clone() }), true, now_ns)?
+                } else {
+                    exec_cmd(mut eng, "vein.ui.state", "{}", true, now_ns)?
+                }
+            } else {
+                fail vein.core.VeinError.Unsupported { detail: "Unknown subcommand: $cmd" }
+            }
+        } catch {
+            err => {
+                std.sys.Stdio.eprintln("vein: ${vein.core.error_message(err)}")
+                return 1u8
+            }
+        }
+
+        println(out)
+        0u8
+    }
+}

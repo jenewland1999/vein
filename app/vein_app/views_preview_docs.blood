@@ -1,0 +1,260 @@
+namespace vein.app
+
+priv fn pv_email(st: AppState, doc: vein.core.PreviewDoc, p: Palette, bw: f32, mut v: ui.View<Msg>) {
+    let g = st.has_geist
+    let .Some(em) = doc.email else { return pv_meta(mut v, "em_none", "This email message could not be parsed.", g, p, bw) }
+    let k_st = pv_txt(mut v, p.ink_subtle, 12.0, 1u8, g)
+    let v_st = pv_txt(mut v, p.ink, 12.5, 0u8, g)
+    let chip = pv_chip(mut v, p, bw)
+    let rows = [("From", em.from.clone()), ("To", em.to.clone()), ("Cc", em.cc.clone()), ("Date", em.date.clone())]
+    v.col("em_card", ui.Box { w: .Fill, h: .Hug, gap: SP_3, style: pv_box(mut v, p.surface, p, bw) }) { mut v =>
+        v.text_box("em_subj", if em.subject.is_empty() { "(No subject)" } else { em.subject.clone() }, .Fill, .Hug, pv_txt(mut v, p.ink, 16.0, 2u8, g))
+        for i in 0u64..rows.len() {
+            if rows[i].1.is_empty() { continue }
+            v.row("em_kv$i", ui.Box { w: .Fill, h: .Hug, gap: SP_4, align: .Start }) { mut v =>
+                v.text_box("em_k$i", rows[i].0, .Fixed { pt: 44.0 }, .Hug, k_st)
+                v.text_box("em_v$i", rows[i].1, .Fill, .Hug, v_st)
+            }
+        }
+        if !em.attachments.is_empty() {
+            v.row("em_att", ui.Box { w: .Fill, h: .Hug, gap: SP_3, align: .Center }) { mut v =>
+                for i in 0u64..(if em.attachments.len() > 6u64 { 6u64 } else { em.attachments.len() }) {
+                    v.row("em_a$i", ui.Box { w: .Hug, h: .Hug, gap: SP_2, align: .Center, style: chip }) { mut v =>
+                        v.system_symbol("em_ai$i", "paperclip", 11.0, 10.5, 1u8, ui.IconTint.Color { color: p.ink_subtle })
+                        v.text("em_at$i", truncate_label(em.attachments[i], 28u64), v_st)
+                    }
+                }
+                if em.attachments.len() > 6u64 { v.text("em_more", "+${em.attachments.len() - 6u64} more", k_st) }
+            }
+        }
+    }
+    v.spacer_styled("em_div", .Fill, .Fixed { pt: 1.0 }, v.style(ui.Style { bg: .Some(p.hairline) }))
+    v.text_box("em_body", if em.body.trim().is_empty() { "(Empty message body)" } else { pv_red(st, em.body) }, .Fill, .Hug, pv_txt(mut v, p.ink, 13.0, 0u8, g))
+}
+
+priv fn pv_office(st: AppState, doc: vein.core.PreviewDoc, p: Palette, bw: f32, max_w: f32, mut v: ui.View<Msg>) {
+    let g = st.has_geist
+    let .Some(off) = doc.office else { return pv_meta(mut v, "off_none", "Document text is unavailable. Switch to Visual for a rendered preview.", g, p, bw) }
+    let txt = pv_txt(mut v, p.ink, 13.0, 0u8, g)
+    let lbl = pv_txt(mut v, p.ink_subtle, 11.0, 2u8, g)
+    if !off.table_rows.is_empty() {
+        let ncols: u64 = 1u64
+        for r in off.table_rows { if r.len() > ncols { ncols = if r.len() > 8u64 { 8u64 } else { r.len() } } }
+        let col_w = (max_w - 2.0) / ncols.to_f32()
+        let hdr = v.style(ui.Style { bg: .Some(p.surface_active) })
+        let alt = v.style(ui.Style { bg: .Some(p.surface) })
+        let hd_t = v.style(ui.Style { color: .Some(p.ink), font: ui_font(12.0, 2u8, g), pad: ui.Insets.xy(8.0, 5.0) })
+        let cell = v.style(ui.Style { color: .Some(p.ink), font: ui_font(12.0, 0u8, g), pad: ui.Insets.xy(8.0, 5.0) })
+        v.col("xl_grid", ui.Box { w: .Fill, h: .Hug, style: v.style(ui.Style { border: .Some(p.border), border_w: bw, radius: R_MD, clip_children: true }) }) { mut v =>
+            for r in 0u64..off.table_rows.len() {
+                let row = off.table_rows[r]
+                v.row("xl_r$r", ui.Box { w: .Fill, h: .Hug, style: if r == 0u64 { hdr } else if r % 2u64 == 0u64 { alt } else { ui.StyleId.none() } }) { mut v =>
+                    for c in 0u64..ncols {
+                        let s = if c < row.len() { pv_red(st, fit_label(row[c], col_w - 16.0, 12.0)) } else { "" }
+                        v.text_box("xl_c${r}_$c", if s.is_empty() { " " } else { s }, .Fixed { pt: col_w }, .Hug, if r == 0u64 { hd_t } else { cell })
+                    }
+                }
+            }
+        }
+    } else {
+        let slides = off.kind == "pptx"
+        let page = v.style(ui.Style { bg: .Some(p.surface_elevated), border: .Some(p.border), border_w: bw, radius: R_MD, pad: if slides { ui.Insets.xy(16.0, 14.0) } else { ui.Insets.xy(36.0, 32.0) } })
+        let title_st = pv_txt(mut v, p.ink, 17.0, 2u8, g)
+        let n = if off.sections.len() > 300u64 { 300u64 } else { off.sections.len() }
+        v.col("office_doc", ui.Box { w: .Fill, h: .Hug, gap: SP_4, style: if slides { ui.StyleId.none() } else { page } }) { mut v =>
+            for i in 0u64..n {
+                let body = pv_red(st, off.sections[i])
+                if slides {
+                    v.col("ppt_s$i", ui.Box { w: .Fill, h: .Hug, gap: SP_3, style: page }) { mut v =>
+                        v.text("ppt_l$i", "Slide ${i + 1u64}", lbl)
+                        v.text_box("ppt_t$i", if body.is_empty() { "(No text on this slide)" } else { body }, .Fill, .Hug, txt)
+                    }
+                } else {
+                    v.text_box("dx_p$i", body, .Fill, .Hug, if i == 0u64 { title_st } else { txt })
+                }
+            }
+        }
+    }
+    if !off.note.is_empty() { v.text("off_note", off.note, lbl) }
+}
+
+priv fn pv_folder(st: AppState, doc: vein.core.PreviewDoc, p: Palette, bw: f32, max_w: f32, mut v: ui.View<Msg>) {
+    let g = st.has_geist
+    let .Some(ov) = doc.folder_overview else { return pv_meta(mut v, "fo_none", doc.size_label, g, p, bw) }
+    let stat = v.style(ui.Style { bg: .Some(p.surface), border: .Some(p.hairline), border_w: bw, radius: R_MD, pad: ui.Insets.xy(12.0, 10.0) })
+    let num = pv_txt(mut v, p.ink, 16.0, 2u8, g)
+    let lbl = pv_txt(mut v, p.ink_subtle, 11.0, 0u8, g)
+    let name_st = pv_txt(mut v, p.ink, 12.5, 0u8, g)
+    let row_st = v.style(ui.Style { hover_bg: .Some(p.surface_hover), radius: R_SM, pad: ui.Insets.xy(8.0, 5.0) })
+    let stats = [("${ov.total_items}", "Items"), ("${ov.folder_count}", "Folders"), ("${ov.file_count}", "Files"), (vein.core.format_size(ov.total_bytes), "Total Size")]
+    v.row("fo_stats", ui.Box { w: .Fill, h: .Hug, gap: SP_4, align: .Center }) { mut v =>
+        for i in 0u64..stats.len() {
+            v.col("fo_s$i", ui.Box { w: .Fill, h: .Hug, gap: SP_1, style: stat }) { mut v =>
+                v.text("fo_sv$i", stats[i].0, num)
+                v.text("fo_sl$i", stats[i].1, lbl)
+            }
+        }
+        if !ov.git_branch.is_empty() {
+            v.row("fo_git", ui.Box { w: .Hug, h: .Hug, gap: SP_2, align: .Center, style: pv_chip(mut v, p, bw) }) { mut v =>
+                v.system_symbol("fo_git_i", "arrow.triangle.branch", 11.0, 10.5, 1u8, ui.IconTint.Color { color: p.accent })
+                v.text("fo_git_t", truncate_label(ov.git_branch, 28u64), name_st)
+            }
+        }
+    }
+    if !st.preview_appearance.description.is_empty() { v.text_box("fo_desc", st.preview_appearance.description, .Fill, .Hug, pv_txt(mut v, p.ink_muted, 13.0, 0u8, g)) }
+    let files = ov.code_count + ov.media_count + ov.doc_count + ov.other_count
+    if files > 0u64 {
+        let segs = [("Code", ov.code_count, p.icon_code), ("Media", ov.media_count, p.icon_image), ("Documents", ov.doc_count, p.icon_md), ("Other", ov.other_count, p.ink_faint)]
+        v.row("fo_bar", ui.Box { w: .Fill, h: .Fixed { pt: 8.0 }, gap: 2.0 }) { mut v =>
+            for i in 0u64..4u64 {
+                if segs[i].1 == 0u64 { continue }
+                v.spacer_styled("fo_b$i", .Fixed { pt: (max_w - 8.0) * segs[i].1.to_f32() / files.to_f32() }, .Fixed { pt: 8.0 }, v.style(ui.Style { bg: .Some(segs[i].2), radius: 2.0 }))
+            }
+        }
+        v.row("fo_leg", ui.Box { w: .Fill, h: .Hug, gap: SP_2, align: .Center }) { mut v =>
+            for i in 0u64..4u64 {
+                v.spacer_styled("fo_ld$i", .Fixed { pt: 8.0 }, .Fixed { pt: 8.0 }, v.style(ui.Style { bg: .Some(segs[i].2), radius: 4.0 }))
+                v.text("fo_lt$i", "${segs[i].0} ${segs[i].1}    ", lbl)
+            }
+        }
+    }
+    v.col("fo_list", ui.Box { w: .Fill, h: .Hug, gap: SP_1 }) { mut v =>
+        for i in 0u64..ov.top_items.len() {
+            let c = ov.top_items[i]
+            v.row("fo_c$i", ui.Box { w: .Fill, h: .Hug, gap: SP_4, align: .Center, style: row_st }) { mut v =>
+                v.on_click(Msg.SelectOrOpenPath { path: c.path.clone() })
+                v.describe(ui.SELECTABLE, c.name.clone())
+                draw_file_glyph(mut v, "fo_ci$i", c.category, p, 14.0)
+                v.text("fo_cn$i", fit_label(c.name, max_w - 160.0, 12.5), name_st)
+                v.spacer("fo_csp$i", .Fill, .Fixed { pt: 1.0 })
+                v.text("fo_cs$i", if c.is_dir { "Folder" } else { vein.core.format_size(c.size) }, lbl)
+            }
+        }
+        if ov.total_items > ov.top_items.len() { v.text("fo_more", "+${ov.total_items - ov.top_items.len()} more", lbl) }
+    }
+}
+
+priv fn pv_archive(st: AppState, e: vein.core.Entry, doc: vein.core.PreviewDoc, p: Palette, bw: f32, max_w: f32, mut v: ui.View<Msg>) {
+    let g = st.has_geist
+    let n = doc.archive_entries.len()
+    let fmt = if e.ext.is_empty() { "Archive" } else { vein.core.ascii_upper(e.ext) }
+    let count = if n >= 60u64 { "60+" } else { "$n" }
+    let sub_st = pv_txt(mut v, p.ink_muted, 12.0, 0u8, g)
+    let name_st = pv_txt(mut v, p.ink, 12.5, 0u8, g)
+    v.col("ar_card", ui.Box { w: .Fill, h: .Hug, gap: SP_5, style: pv_box(mut v, p.surface, p, bw) }) { mut v =>
+        v.row("ar_top", ui.Box { w: .Fill, h: .Hug, gap: SP_4, align: .Center }) { mut v =>
+            draw_file_glyph(mut v, "ar_ico", e.category, p, 28.0)
+            v.col("ar_tx", ui.Box { w: .Fill, h: .Hug, gap: SP_1 }) { mut v =>
+                v.text("ar_n", fit_label(e.name, max_w - 240.0, 14.0), pv_txt(mut v, p.ink, 14.0, 2u8, g))
+                v.text("ar_m", "$fmt · ${doc.size_label} · $count entries", sub_st)
+            }
+            if doc.archive_encrypted {
+                let enc_st = v.style(ui.Style { bg: .Some(color_alpha(p.warn, 0.12)), border: .Some(color_alpha(p.warn, 0.45)), border_w: bw, radius: R_SM, pad: ui.Insets.xy(8.0, 3.0) })
+                v.row("ar_enc", ui.Box { w: .Hug, h: .Hug, gap: SP_2, align: .Center, style: enc_st }) { mut v =>
+                    v.system_symbol("ar_enc_i", "lock.fill", 11.0, 10.5, 1u8, ui.IconTint.Color { color: p.warn })
+                    v.text("ar_enc_t", "Encrypted", pv_txt(mut v, p.warn, 11.5, 2u8, g))
+                }
+            }
+        }
+        v.row("ar_btns", ui.Box { w: .Fill, h: .Hug, gap: SP_4 }) { mut v =>
+            draw_action_btn(mut v, "ar_browse", "Explore Archive", true, g, p, Msg.BrowseArchive { path: e.path.clone() })
+            draw_action_btn(mut v, "ar_extract", "Extract…", false, g, p, Msg.OpenExtractArchiveModal { path: e.path.clone() })
+        }
+    }
+    v.col("ar_list", ui.Box { w: .Fill, h: .Hug, gap: SP_1, style: pv_box(mut v, p.canvas, p, bw) }) { mut v =>
+        if n == 0u64 { v.text("ar_empty", if doc.archive_encrypted { "Entries are hidden until the archive is unlocked." } else { "No entries found." }, sub_st) }
+        for i in 0u64..n {
+            let a = doc.archive_entries[i]
+            v.row("ar_e$i", ui.Box { w: .Fill, h: .Hug, gap: SP_4, align: .Center }) { mut v =>
+                draw_entry_glyph(mut v, "ar_ei$i", a, p, 13.0)
+                v.text("ar_en$i", fit_label(a.name, max_w - 160.0, 12.5), name_st)
+                v.spacer("ar_esp$i", .Fill, .Fixed { pt: 1.0 })
+                if !a.is_dir { v.text("ar_es$i", vein.core.format_size(a.size), sub_st) }
+            }
+        }
+    }
+}
+
+priv fn pv_markdown(st: AppState, doc: vein.core.PreviewDoc, p: Palette, bw: f32, mut v: ui.View<Msg>) {
+    let g = st.has_geist
+    let code_row = v.style(ui.Style { bg: .Some(p.surface), radius: R_XS, pad: ui.Insets.xy(10.0, 2.0) })
+    let body = pv_txt(mut v, p.ink_muted, 12.5, 0u8, g)
+    let bullet = v.style(ui.Style { color: .Some(p.ink_muted), font: ui_font(12.5, 0u8, g), pad: ui.Insets { left: 10.0, top: 0.0, right: 0.0, bottom: 0.0 } })
+    let spans: Vec<syntax.Span> = []
+    v.col("md_card", ui.Box { w: .Fill, h: .Hug, gap: SP_2, style: pv_box(mut v, p.canvas, p, bw) }) { mut v =>
+        for i in 0u64..(if doc.lines.len() > 400u64 { 400u64 } else { doc.lines.len() }) {
+            let b = doc.lines[i]
+            let txt = pv_red(st, b.text)
+            if b.is_heading {
+                let sz: f32 = if b.heading_level <= 1u8 { 18.0 } else if b.heading_level == 2u8 { 15.0 } else { 13.5 }
+                v.text("mdb_$i", txt, v.style(ui.Style { color: .Some(p.ink), font: ui_font(sz, 2u8, g), pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 1.0 } }))
+            } else if b.is_code_fence && !txt.trim().starts_with("```") {
+                let lx = syntax.start(b.lang)
+                v.row("mdcb_$i", ui.Box { w: .Fill, h: .Hug, style: code_row }) { mut v => pv_code_line(mut v, "mdtk_$i", txt, mut lx, mut spans, st.has_geist_mono, p) }
+            } else if !b.is_code_fence {
+                v.text_box("mdb_$i", if txt.is_empty() { " " } else { txt }, .Fill, .Hug, if b.is_bullet { bullet } else { body })
+            }
+        }
+    }
+}
+
+/// Plain text (`.txt`, `.log`, `.rtf`) renders as calm prose: UI font, `ink` colour, no token colouring.
+priv fn pv_plain(st: AppState, lines: Vec<str>, p: Palette, bw: f32, mut v: ui.View<Msg>) {
+    let txt_st = pv_txt(mut v, p.ink, 13.0, 0u8, st.has_geist)
+    let box_st = v.style(ui.Style { bg: .Some(p.canvas), border: .Some(p.border), border_w: bw, radius: R_MD, pad: ui.Insets.xy(20.0, 16.0) })
+    v.col("plain_card", ui.Box { w: .Fill, h: .Hug, gap: 3.0, style: box_st }) { mut v =>
+        for i in 0u64..(if lines.len() > 400u64 { 400u64 } else { lines.len() }) {
+            let ln = pv_red(st, lines[i])
+            let t = if ln.is_empty() { " " } else { ln }
+            if st.preview_word_wrap { v.text_box("pt_$i", t, .Fill, .Hug, txt_st) } else { v.text("pt_$i", t, txt_st) }
+        }
+    }
+}
+
+/// Code: tabular line numbers, fold chevrons and stateful `syntax` lexing across lines.
+priv fn pv_code(st: AppState, lines: Vec<str>, lang: str, p: Palette, bw: f32, mut v: ui.View<Msg>) {
+    let gm = st.has_geist_mono
+    let num_st = v.style(ui.Style { color: .Some(p.ink_subtle), font: mono_font(11.0, false, gm) })
+    let fold_st = v.style(ui.Style { hover_bg: .Some(p.surface_hover), radius: 3.0, color: .Some(p.accent), font: mono_font(10.5, true, gm) })
+    let has_folds = !st.preview_folds.is_empty()
+    let lx = syntax.start(lang)
+    let spans: Vec<syntax.Span> = []
+    v.col("code_card", ui.Box { w: .Fill, h: .Hug, gap: SP_1, style: pv_box(mut v, p.canvas, p, bw) }) { mut v =>
+        for i in 0u64..(if lines.len() > 400u64 { 400u64 } else { lines.len() }) {
+            let clean = pv_red(st, lines[i])
+            if is_line_hidden_by_folds(st.preview_folds.view_of(), st.preview_collapsed.view_of(), i) {
+                syntax.lex_line(mut lx, clean, mut spans)
+                continue
+            }
+            let fold_opt = fold_starting_at(st.preview_folds.view_of(), i)
+            let folded = is_line_collapsed(st.preview_collapsed.view_of(), i)
+            let shown = if folded && fold_opt is .Some(fs) { "${truncate_label(clean, 44u64)}  … (${fs.child_count} lines)" } else { clean }
+            v.row("cl_$i", ui.Box { w: .Fill, h: .Hug, gap: SP_3, align: .Start }) { mut v =>
+                v.text_box("cln_$i", "${i + 1u64}", .Fixed { pt: 30.0 }, .Hug, num_st)
+                if has_folds && fold_opt.is_some() {
+                    v.row("clf_$i", ui.Box { w: .Fixed { pt: 14.0 }, h: .Hug, style: fold_st }) { mut v =>
+                        v.on_click(Msg.TogglePreviewFold { start_line: i })
+                        v.text("clft_$i", if folded { "▸" } else { "▾" }, fold_st)
+                    }
+                } else if has_folds {
+                    v.spacer("clfsp_$i", .Fixed { pt: 14.0 }, .Fixed { pt: 1.0 })
+                }
+                pv_code_line(mut v, "clt_$i", shown, mut lx, mut spans, gm, p)
+            }
+        }
+    }
+}
+
+/// One syntax-highlighted mono line: lexes `line` with `lx` (keeping cross-line state) and emits one text run per span.
+priv fn pv_code_line(mut v: ui.View<Msg>, key: str, line: str, mut lx: syntax.Lexer, mut spans: Vec<syntax.Span>, gm: bool, p: Palette) {
+    let mono = mono_font(11.5, false, gm)
+    syntax.lex_line(mut lx, line, mut spans)
+    if line.is_empty() || spans.is_empty() { return v.text(key, if line.is_empty() { " " } else { line.clone() }, v.style(ui.Style { color: .Some(p.ink), font: mono })) }
+    v.row(key, ui.Box { w: .Hug, h: .Hug }) { mut v =>
+        for j in 0u64..spans.len() {
+            let sp = spans[j]
+            let part: view str = line[line.floor_char_boundary(sp.start)..line.floor_char_boundary(sp.end)]
+            v.text("${key}_$j", part.to_owned(), v.style(ui.Style { color: .Some(color_for_tone(p, sp.tone)), font: mono }))
+        }
+    }
+}

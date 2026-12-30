@@ -1,0 +1,188 @@
+namespace vein.core
+
+@derive(Eq, Show, Copy, std.Json)
+pub enum SearchScope {
+    CurrentFolder
+    Subtree
+    Home
+}
+
+@derive(Eq, Show, Copy, std.Json)
+pub enum DateFilter {
+    Any
+    Today
+    Last7Days
+    Last30Days
+}
+
+@derive(Eq, Show, std.Json)
+pub struct SearchQuery {
+    text: str = ""
+    scope: SearchScope = SearchScope.CurrentFolder
+    category: Option<FileCategory> = .None
+    ext: str = ""
+    date_filter: DateFilter = DateFilter.Any
+    min_size: u64 = 0u64
+    max_size: u64 = 0u64
+    include_hidden: bool = false
+    limit: u64 = 200u64
+}
+
+@derive(Eq, Show, std.Json)
+pub struct SearchHit {
+    entry: Entry
+    score: i64
+    relative_path: str
+}
+
+priv fn matches_date(modified_ns: i64, filter: DateFilter, now_ns: i64) -> bool {
+    match filter {
+        DateFilter.Any => true
+        DateFilter.Today => modified_ns > 0i64 && (now_ns - modified_ns) <= 86400000000000i64
+        DateFilter.Last7Days => modified_ns > 0i64 && (now_ns - modified_ns) <= 604800000000000i64
+        DateFilter.Last30Days => modified_ns > 0i64 && (now_ns - modified_ns) <= 2592000000000000i64
+    }
+}
+
+priv fn matches_filters(entry: Entry, q: SearchQuery, now_ns: i64) -> bool {
+    if entry.hidden && !q.include_hidden { return false }
+    if q.category is .Some(cat) {
+        if entry.category != cat { return false }
+    }
+    if !q.ext.is_empty() {
+        let want = ascii_lower(q.ext)
+        if entry.ext != want { return false }
+    }
+    if q.min_size > 0u64 && entry.size < q.min_size { return false }
+    if q.max_size > 0u64 && entry.size > q.max_size { return false }
+    if !matches_date(entry.modified_ns, q.date_filter, now_ns) { return false }
+    true
+}
+
+/// Filters an already-loaded directory listing instantly using `fuzzy` scoring + filter chips.
+pub fn filter_entries(entries: [Entry], q: SearchQuery, now_ns: i64) -> Vec<SearchHit> {
+    let matcher = fuzzy.Matcher.new(fuzzy.CaseMode.Smart)
+    let hits: Vec<SearchHit> = []
+    let needle = q.text.trim()
+
+    for e in entries {
+        if !matches_filters(e, q, now_ns) { continue }
+        let score: i64 = if needle.is_empty() {
+            0i64
+        } else {
+            match matcher.score_only(needle, e.name) {
+                .Some(s) => s
+                .None => continue
+            }
+        }
+        hits.push(SearchHit {
+            entry: e.clone()
+            score
+            relative_path: e.name.clone()
+        })
+    }
+
+    if !needle.is_empty() {
+        hits.sort_by { a, b =>
+            if a.score > b.score { return Ordering.Less }
+            if a.score < b.score { return Ordering.Greater }
+            cmp_str_ci(a.entry.name, b.entry.name)
+        }
+    }
+    if q.limit > 0u64 && hits.len() > q.limit {
+        hits.truncate(q.limit)
+    }
+    hits
+}
+
+/// Recursive subtree search using Blood's `pkg/walk` + `pkg/fuzzy` with structured chip filters.
+pub fn search_tree(
+    root_dir: str,
+    q: SearchQuery,
+    now_ns: i64
+) -> Vec<SearchHit> needs { std.sys.Fs, std.sys.Env } fails { VeinError } {
+    let root = std.path.normalize(root_dir)
+    if q.scope == SearchScope.CurrentFolder {
+        let prefs = ViewPrefs { show_hidden: q.include_hidden }
+        let list = list_dir(root, prefs, [])?
+        return filter_entries(list.view_of(), q, now_ns)
+    }
+
+    let opts = walk.Options.new([root.clone()])
+    opts.hidden = q.include_hidden
+    opts.max_depth = 8u64
+
+    let walker = walk.Walk.new(opts)
+
+    let matcher = fuzzy.Matcher.new(fuzzy.CaseMode.Smart)
+    let needle = q.text.trim()
+    let hits: Vec<SearchHit> = []
+    let scanned: u64 = 0u64
+    let max_scan: u64 = 12000u64
+
+    loop {
+        if scanned >= max_scan { break }
+        let item_opt = walker.next()
+        let .Some(item) = item_opt else { break }
+        scanned += 1u64
+
+        let name = leaf_name(item.path)
+        if name.is_empty() { continue }
+        let rel = std.path.relative(root, item.path)
+        let score: i64 = if needle.is_empty() {
+            0i64
+        } else {
+            match matcher.score_only(needle, rel) {
+                .Some(s) => s
+                .None => continue
+            }
+        }
+
+        let is_dir = item.kind == std.sys.FileKind.Dir
+        let ext = if is_dir { "" } else { extract_ext(name) }
+        let category = classify_ext(is_dir, ext)
+        if q.category is .Some(cat) {
+            if category != cat { continue }
+        }
+        if !q.ext.is_empty() && ext != ascii_lower(q.ext) { continue }
+
+        let st_opt = try {
+            Option<std.sys.Stat>.Some(std.sys.Fs.lstat(item.path)?)
+        } catch {
+            std.sys.IoError { .. } => Option<std.sys.Stat>.None
+        }
+        let size = match st_opt { .Some(st) => st.len, .None => 0u64 }
+        let modified_ns = match st_opt { .Some(st) => st.modified.ns, .None => 0i64 }
+        let entry = Entry {
+            name: move name
+            path: item.path.clone()
+            is_dir
+            is_symlink: item.kind == std.sys.FileKind.Symlink
+            hidden: leaf_name(item.path).starts_with(".")
+            size
+            modified_ns
+            ext: move ext
+            category
+            git_state: GitFileState.Clean
+            is_cut: false
+        }
+        if !matches_filters(entry, q, now_ns) { continue }
+
+        hits.push(SearchHit {
+            entry: move entry
+            score
+            relative_path: move rel
+        })
+        if q.limit > 0u64 && hits.len() >= q.limit * 4u64 { break }
+    }
+
+    hits.sort_by { a, b =>
+        if a.score > b.score { return Ordering.Less }
+        if a.score < b.score { return Ordering.Greater }
+        cmp_str_ci(a.relative_path, b.relative_path)
+    }
+    if q.limit > 0u64 && hits.len() > q.limit {
+        hits.truncate(q.limit)
+    }
+    hits
+}

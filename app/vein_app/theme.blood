@@ -1,0 +1,688 @@
+namespace vein.app
+
+/// Geist Sans / Geist Mono custom font face slots registered on startup via `Window.font`.
+pub const FACE_UI_REG: u8 = 16u8
+pub const FACE_UI_MED: u8 = 17u8
+pub const FACE_UI_SEMI: u8 = 18u8
+pub const FACE_UI_BOLD: u8 = 19u8
+pub const FACE_CODE_REG: u8 = 20u8
+pub const FACE_CODE_MED: u8 = 21u8
+
+/// Design Tokens — 4pt spacing scale, consistent control sizes, radii, and Emil Kowalski motion.
+pub const SP_1: f32 = 2.0
+pub const SP_2: f32 = 4.0
+pub const SP_3: f32 = 6.0
+pub const SP_4: f32 = 8.0
+pub const SP_5: f32 = 12.0
+pub const SP_6: f32 = 16.0
+pub const SP_7: f32 = 24.0
+pub const SP_8: f32 = 32.0
+pub const SP_9: f32 = 48.0
+
+pub const TITLEBAR_H: f32 = 40.0
+pub const CTRL_H: f32 = 28.0
+pub const ICON_BTN: f32 = 28.0
+pub const SIDEBAR_W: f32 = 240.0
+pub const INSPECTOR_W: f32 = 320.0
+pub const HOME_MAX_W: f32 = 860.0
+pub const RESIZE_HIT: f32 = 6.0
+
+pub const R_XS: f32 = 4.0
+pub const R_SM: f32 = 6.0
+pub const R_MD: f32 = 8.0
+pub const R_LG: f32 = 12.0
+
+/// Vein motion vocabulary (Emil Kowalski principles: ≤250ms enters, faster exits, zero keyboard lag).
+pub const M_HOVER: ui.motion.Token = ui.motion.INSTANT
+pub const M_PRESS: ui.motion.Token = ui.motion.LEAD
+pub const M_POPOVER: ui.motion.Token = ui.motion.SWIFT
+pub const M_MODAL: ui.motion.Token = ui.motion.SNAP
+pub const M_LAYOUT: ui.motion.Token = ui.motion.GLIDE
+pub const M_SWITCH: ui.motion.Token = ui.motion.POP
+
+pub fn motion_tr(reduced: bool, t: ui.motion.Token, entering: bool) -> ui.Transition {
+    if reduced { return ui.Transition.Snap }
+    ui.Transition.Curve(if entering { t.enter } else { t.exit })
+}
+
+pub fn color_alpha(c: ui.Color, a: f32) -> ui.Color {
+    ui.Color { r: c.r, g: c.g, b: c.b, a }
+}
+
+pub fn ui_font(pt: f32, weight: u8, has_geist: bool) -> ui.Font {
+    let face = if has_geist {
+        if weight >= 3u8 { FACE_UI_BOLD }
+        else if weight == 2u8 { FACE_UI_SEMI }
+        else if weight == 1u8 { FACE_UI_MED }
+        else { FACE_UI_REG }
+    } else {
+        if weight >= 3u8 { ui.FACE_BOLD }
+        else if weight == 2u8 { ui.FACE_SEMIBOLD }
+        else if weight == 1u8 { ui.FACE_MEDIUM }
+        else { ui.FACE_REGULAR }
+    }
+    ui.Font.sized(pt, face)
+}
+
+pub fn ui_font_aligned(pt: f32, weight: u8, align: ui.TextAlign, has_geist: bool) -> ui.Font {
+    let face = if has_geist {
+        if weight >= 3u8 { FACE_UI_BOLD }
+        else if weight == 2u8 { FACE_UI_SEMI }
+        else if weight == 1u8 { FACE_UI_MED }
+        else { FACE_UI_REG }
+    } else {
+        if weight >= 3u8 { ui.FACE_BOLD }
+        else if weight == 2u8 { ui.FACE_SEMIBOLD }
+        else if weight == 1u8 { ui.FACE_MEDIUM }
+        else { ui.FACE_REGULAR }
+    }
+    ui.Font.aligned(pt, face, align)
+}
+
+pub fn mono_font(pt: f32, medium: bool, has_geist_mono: bool) -> ui.Font {
+    let face = if has_geist_mono {
+        if medium { FACE_CODE_MED } else { FACE_CODE_REG }
+    } else {
+        ui.FACE_TABULAR_MONO
+    }
+    ui.Font.sized(pt, face)
+}
+
+pub fn mono_font_aligned(pt: f32, medium: bool, align: ui.TextAlign, has_geist_mono: bool) -> ui.Font {
+    let face = if has_geist_mono {
+        if medium { FACE_CODE_MED } else { FACE_CODE_REG }
+    } else {
+        ui.FACE_TABULAR_MONO
+    }
+    ui.Font.aligned(pt, face, align)
+}
+
+/// T3 Code-inspired restrained, monochrome-neutral color system.
+/// Zero radioactive teal, zero bright modal glow, crisp WCAG AA+ typography.
+pub struct Palette {
+    canvas: ui.Color
+    sidebar: ui.Color
+    chrome: ui.Color
+    surface: ui.Color
+    surface_elevated: ui.Color
+    surface_hover: ui.Color
+    surface_active: ui.Color
+    surface_selected: ui.Color
+    overlay_bg: ui.Color
+    overlay_scrim: ui.Color
+    border: ui.Color
+    border_strong: ui.Color
+    hairline: ui.Color
+    ink: ui.Color
+    ink_muted: ui.Color
+    ink_subtle: ui.Color
+    ink_faint: ui.Color
+    accent: ui.Color
+    accent_hover: ui.Color
+    accent_soft: ui.Color
+    accent_ink: ui.Color
+    danger: ui.Color
+    danger_soft: ui.Color
+    success: ui.Color
+    warn: ui.Color
+    git_modified: ui.Color
+    git_added: ui.Color
+    git_untracked: ui.Color
+    git_conflict: ui.Color
+    syn_keyword: ui.Color
+    syn_type: ui.Color
+    syn_string: ui.Color
+    syn_number: ui.Color
+    syn_comment: ui.Color
+    syn_func: ui.Color
+    icon_folder: ui.Color
+    icon_code: ui.Color
+    icon_md: ui.Color
+    icon_data: ui.Color
+    icon_image: ui.Color
+    icon_video: ui.Color
+    icon_audio: ui.Color
+    icon_archive: ui.Color
+    is_light: bool
+    is_high_contrast: bool
+}
+
+pub fn rgb(r: u8, g: u8, b: u8) -> ui.Color {
+    ui.Color.srgb(r, g, b, 1.0)
+}
+
+pub fn rgba(r: u8, g: u8, b: u8, a: u8) -> ui.Color {
+    ui.Color.srgb(r, g, b, a.to_f32() / 255.0)
+}
+
+pub fn palette_for(mode: vein.core.ThemeMode) -> Palette {
+    match mode {
+        // Default Dark — T3 Code signature deep neutral Zinc charcoal
+        vein.core.ThemeMode.Dark => Palette {
+            canvas: rgb(11u8, 11u8, 13u8)
+            sidebar: rgb(15u8, 15u8, 18u8)
+            chrome: rgb(13u8, 13u8, 16u8)
+            surface: rgb(21u8, 21u8, 25u8)
+            surface_elevated: rgb(29u8, 29u8, 35u8)
+            surface_hover: rgba(255u8, 255u8, 255u8, 12u8)
+            surface_active: rgba(255u8, 255u8, 255u8, 20u8)
+            surface_selected: rgb(38u8, 41u8, 52u8)
+            overlay_bg: rgb(19u8, 19u8, 23u8)
+            overlay_scrim: rgba(0u8, 0u8, 0u8, 156u8)
+            border: rgb(37u8, 37u8, 44u8)
+            border_strong: rgb(56u8, 56u8, 67u8)
+            hairline: rgba(255u8, 255u8, 255u8, 18u8)
+            ink: rgb(244u8, 244u8, 246u8)
+            ink_muted: rgb(161u8, 161u8, 172u8)
+            ink_subtle: rgb(113u8, 113u8, 124u8)
+            ink_faint: rgb(82u8, 82u8, 91u8)
+            accent: rgb(96u8, 165u8, 250u8)
+            accent_hover: rgb(147u8, 197u8, 253u8)
+            accent_soft: rgba(96u8, 165u8, 250u8, 28u8)
+            accent_ink: rgb(9u8, 9u8, 11u8)
+            danger: rgb(248u8, 113u8, 113u8)
+            danger_soft: rgba(248u8, 113u8, 113u8, 28u8)
+            success: rgb(74u8, 222u8, 128u8)
+            warn: rgb(251u8, 191u8, 36u8)
+            git_modified: rgb(251u8, 191u8, 36u8)
+            git_added: rgb(74u8, 222u8, 128u8)
+            git_untracked: rgb(74u8, 222u8, 128u8)
+            git_conflict: rgb(248u8, 113u8, 113u8)
+            syn_keyword: rgb(192u8, 132u8, 252u8)
+            syn_type: rgb(125u8, 211u8, 252u8)
+            syn_string: rgb(134u8, 239u8, 172u8)
+            syn_number: rgb(253u8, 186u8, 116u8)
+            syn_comment: rgb(113u8, 113u8, 122u8)
+            syn_func: rgb(147u8, 197u8, 253u8)
+            icon_folder: rgb(161u8, 161u8, 170u8)
+            icon_code: rgb(147u8, 197u8, 253u8)
+            icon_md: rgb(196u8, 181u8, 253u8)
+            icon_data: rgb(110u8, 231u8, 183u8)
+            icon_image: rgb(244u8, 114u8, 182u8)
+            icon_video: rgb(167u8, 139u8, 250u8)
+            icon_audio: rgb(251u8, 191u8, 36u8)
+            icon_archive: rgb(148u8, 163u8, 184u8)
+            is_light: false
+            is_high_contrast: false
+        }
+        // Default Light — T3 Code clean paper white
+        vein.core.ThemeMode.Light => Palette {
+            canvas: rgb(255u8, 255u8, 255u8)
+            sidebar: rgb(247u8, 247u8, 249u8)
+            chrome: rgb(250u8, 250u8, 252u8)
+            surface: rgb(244u8, 244u8, 246u8)
+            surface_elevated: rgb(255u8, 255u8, 255u8)
+            surface_hover: rgba(9u8, 9u8, 11u8, 10u8)
+            surface_active: rgba(9u8, 9u8, 11u8, 16u8)
+            surface_selected: rgb(232u8, 240u8, 254u8)
+            overlay_bg: rgb(255u8, 255u8, 255u8)
+            overlay_scrim: rgba(9u8, 9u8, 11u8, 96u8)
+            border: rgb(228u8, 228u8, 231u8)
+            border_strong: rgb(212u8, 212u8, 216u8)
+            hairline: rgba(9u8, 9u8, 11u8, 22u8)
+            ink: rgb(9u8, 9u8, 11u8)
+            ink_muted: rgb(82u8, 82u8, 91u8)
+            ink_subtle: rgb(113u8, 113u8, 122u8)
+            ink_faint: rgb(161u8, 161u8, 170u8)
+            accent: rgb(37u8, 99u8, 235u8)
+            accent_hover: rgb(29u8, 78u8, 216u8)
+            accent_soft: rgba(37u8, 99u8, 235u8, 22u8)
+            accent_ink: rgb(255u8, 255u8, 255u8)
+            danger: rgb(220u8, 38u8, 38u8)
+            danger_soft: rgba(220u8, 38u8, 38u8, 20u8)
+            success: rgb(22u8, 163u8, 74u8)
+            warn: rgb(217u8, 119u8, 6u8)
+            git_modified: rgb(180u8, 83u8, 9u8)
+            git_added: rgb(21u8, 128u8, 61u8)
+            git_untracked: rgb(22u8, 163u8, 74u8)
+            git_conflict: rgb(220u8, 38u8, 38u8)
+            syn_keyword: rgb(124u8, 58u8, 237u8)
+            syn_type: rgb(2u8, 132u8, 199u8)
+            syn_string: rgb(21u8, 128u8, 61u8)
+            syn_number: rgb(194u8, 65u8, 12u8)
+            syn_comment: rgb(113u8, 113u8, 122u8)
+            syn_func: rgb(37u8, 99u8, 235u8)
+            icon_folder: rgb(82u8, 82u8, 91u8)
+            icon_code: rgb(37u8, 99u8, 235u8)
+            icon_md: rgb(109u8, 40u8, 217u8)
+            icon_data: rgb(5u8, 150u8, 105u8)
+            icon_image: rgb(219u8, 39u8, 119u8)
+            icon_video: rgb(124u8, 58u8, 237u8)
+            icon_audio: rgb(217u8, 119u8, 6u8)
+            icon_archive: rgb(100u8, 116u8, 139u8)
+            is_light: true
+            is_high_contrast: false
+        }
+        // Midnight — Deep obsidian navy slate
+        vein.core.ThemeMode.Midnight => Palette {
+            canvas: rgb(10u8, 13u8, 20u8)
+            sidebar: rgb(13u8, 17u8, 27u8)
+            chrome: rgb(12u8, 16u8, 24u8)
+            surface: rgb(19u8, 25u8, 38u8)
+            surface_elevated: rgb(26u8, 34u8, 51u8)
+            surface_hover: rgba(255u8, 255u8, 255u8, 12u8)
+            surface_active: rgba(255u8, 255u8, 255u8, 20u8)
+            surface_selected: rgb(34u8, 49u8, 78u8)
+            overlay_bg: rgb(17u8, 22u8, 34u8)
+            overlay_scrim: rgba(4u8, 6u8, 12u8, 165u8)
+            border: rgb(33u8, 43u8, 64u8)
+            border_strong: rgb(51u8, 65u8, 95u8)
+            hairline: rgba(255u8, 255u8, 255u8, 18u8)
+            ink: rgb(241u8, 245u8, 249u8)
+            ink_muted: rgb(148u8, 163u8, 184u8)
+            ink_subtle: rgb(100u8, 116u8, 139u8)
+            ink_faint: rgb(71u8, 85u8, 105u8)
+            accent: rgb(129u8, 140u8, 248u8)
+            accent_hover: rgb(165u8, 180u8, 252u8)
+            accent_soft: rgba(129u8, 140u8, 248u8, 34u8)
+            accent_ink: rgb(10u8, 13u8, 20u8)
+            danger: rgb(248u8, 113u8, 113u8)
+            danger_soft: rgba(248u8, 113u8, 113u8, 28u8)
+            success: rgb(74u8, 222u8, 128u8)
+            warn: rgb(251u8, 191u8, 36u8)
+            git_modified: rgb(251u8, 191u8, 36u8)
+            git_added: rgb(74u8, 222u8, 128u8)
+            git_untracked: rgb(74u8, 222u8, 128u8)
+            git_conflict: rgb(248u8, 113u8, 113u8)
+            syn_keyword: rgb(192u8, 132u8, 252u8)
+            syn_type: rgb(125u8, 211u8, 252u8)
+            syn_string: rgb(134u8, 239u8, 172u8)
+            syn_number: rgb(253u8, 186u8, 116u8)
+            syn_comment: rgb(100u8, 116u8, 139u8)
+            syn_func: rgb(147u8, 197u8, 253u8)
+            icon_folder: rgb(148u8, 163u8, 184u8)
+            icon_code: rgb(129u8, 140u8, 248u8)
+            icon_md: rgb(196u8, 181u8, 253u8)
+            icon_data: rgb(110u8, 231u8, 183u8)
+            icon_image: rgb(244u8, 114u8, 182u8)
+            icon_video: rgb(167u8, 139u8, 250u8)
+            icon_audio: rgb(251u8, 191u8, 36u8)
+            icon_archive: rgb(148u8, 163u8, 184u8)
+            is_light: false
+            is_high_contrast: false
+        }
+        // Warm Graphite — Editorial warm stone dark
+        vein.core.ThemeMode.Graphite => Palette {
+            canvas: rgb(18u8, 18u8, 17u8)
+            sidebar: rgb(23u8, 23u8, 21u8)
+            chrome: rgb(21u8, 21u8, 19u8)
+            surface: rgb(30u8, 30u8, 27u8)
+            surface_elevated: rgb(38u8, 37u8, 34u8)
+            surface_hover: rgba(255u8, 255u8, 255u8, 12u8)
+            surface_active: rgba(255u8, 255u8, 255u8, 20u8)
+            surface_selected: rgb(51u8, 48u8, 42u8)
+            overlay_bg: rgb(26u8, 26u8, 24u8)
+            overlay_scrim: rgba(0u8, 0u8, 0u8, 155u8)
+            border: rgb(46u8, 45u8, 41u8)
+            border_strong: rgb(66u8, 64u8, 58u8)
+            hairline: rgba(255u8, 255u8, 255u8, 18u8)
+            ink: rgb(245u8, 245u8, 244u8)
+            ink_muted: rgb(168u8, 162u8, 158u8)
+            ink_subtle: rgb(120u8, 113u8, 108u8)
+            ink_faint: rgb(87u8, 83u8, 78u8)
+            accent: rgb(234u8, 179u8, 108u8)
+            accent_hover: rgb(245u8, 200u8, 140u8)
+            accent_soft: rgba(234u8, 179u8, 108u8, 30u8)
+            accent_ink: rgb(18u8, 18u8, 17u8)
+            danger: rgb(248u8, 113u8, 113u8)
+            danger_soft: rgba(248u8, 113u8, 113u8, 28u8)
+            success: rgb(134u8, 239u8, 172u8)
+            warn: rgb(251u8, 191u8, 36u8)
+            git_modified: rgb(251u8, 191u8, 36u8)
+            git_added: rgb(134u8, 239u8, 172u8)
+            git_untracked: rgb(134u8, 239u8, 172u8)
+            git_conflict: rgb(248u8, 113u8, 113u8)
+            syn_keyword: rgb(216u8, 180u8, 254u8)
+            syn_type: rgb(147u8, 197u8, 253u8)
+            syn_string: rgb(167u8, 243u8, 208u8)
+            syn_number: rgb(253u8, 186u8, 116u8)
+            syn_comment: rgb(120u8, 113u8, 108u8)
+            syn_func: rgb(234u8, 179u8, 108u8)
+            icon_folder: rgb(168u8, 162u8, 158u8)
+            icon_code: rgb(147u8, 197u8, 253u8)
+            icon_md: rgb(216u8, 180u8, 254u8)
+            icon_data: rgb(134u8, 239u8, 172u8)
+            icon_image: rgb(244u8, 114u8, 182u8)
+            icon_video: rgb(196u8, 181u8, 253u8)
+            icon_audio: rgb(234u8, 179u8, 108u8)
+            icon_archive: rgb(168u8, 162u8, 158u8)
+            is_light: false
+            is_high_contrast: false
+        }
+        // High Contrast — Pure OLED black + crisp white borders
+        vein.core.ThemeMode.HighContrast => Palette {
+            canvas: rgb(0u8, 0u8, 0u8)
+            sidebar: rgb(8u8, 8u8, 10u8)
+            chrome: rgb(0u8, 0u8, 0u8)
+            surface: rgb(18u8, 18u8, 22u8)
+            surface_elevated: rgb(28u8, 28u8, 34u8)
+            surface_hover: rgb(34u8, 34u8, 42u8)
+            surface_active: rgb(44u8, 44u8, 56u8)
+            surface_selected: rgb(30u8, 58u8, 108u8)
+            overlay_bg: rgb(10u8, 10u8, 14u8)
+            overlay_scrim: rgba(0u8, 0u8, 0u8, 210u8)
+            border: rgb(110u8, 110u8, 128u8)
+            border_strong: rgb(220u8, 220u8, 235u8)
+            hairline: rgb(90u8, 90u8, 105u8)
+            ink: rgb(255u8, 255u8, 255u8)
+            ink_muted: rgb(212u8, 212u8, 220u8)
+            ink_subtle: rgb(165u8, 165u8, 178u8)
+            ink_faint: rgb(120u8, 120u8, 134u8)
+            accent: rgb(147u8, 197u8, 253u8)
+            accent_hover: rgb(191u8, 219u8, 254u8)
+            accent_soft: rgba(147u8, 197u8, 253u8, 48u8)
+            accent_ink: rgb(0u8, 0u8, 0u8)
+            danger: rgb(255u8, 107u8, 107u8)
+            danger_soft: rgba(255u8, 107u8, 107u8, 40u8)
+            success: rgb(110u8, 255u8, 155u8)
+            warn: rgb(255u8, 217u8, 102u8)
+            git_modified: rgb(255u8, 217u8, 102u8)
+            git_added: rgb(110u8, 255u8, 155u8)
+            git_untracked: rgb(110u8, 255u8, 155u8)
+            git_conflict: rgb(255u8, 107u8, 107u8)
+            syn_keyword: rgb(216u8, 180u8, 254u8)
+            syn_type: rgb(147u8, 197u8, 253u8)
+            syn_string: rgb(134u8, 239u8, 172u8)
+            syn_number: rgb(253u8, 186u8, 116u8)
+            syn_comment: rgb(165u8, 165u8, 178u8)
+            syn_func: rgb(147u8, 197u8, 253u8)
+            icon_folder: rgb(255u8, 255u8, 255u8)
+            icon_code: rgb(147u8, 197u8, 253u8)
+            icon_md: rgb(216u8, 180u8, 254u8)
+            icon_data: rgb(110u8, 255u8, 155u8)
+            icon_image: rgb(255u8, 153u8, 204u8)
+            icon_video: rgb(216u8, 180u8, 254u8)
+            icon_audio: rgb(255u8, 217u8, 102u8)
+            icon_archive: rgb(212u8, 212u8, 220u8)
+            is_light: false
+            is_high_contrast: true
+        }
+    }
+}
+
+pub fn color_from_hex(hex: str, fallback: ui.Color) -> ui.Color {
+    match vein.core.parse_hex_rgb(hex) {
+        .Some(t) => rgb(t.0, t.1, t.2)
+        .None => fallback
+    }
+}
+
+pub fn palette_from_custom(spec: vein.core.CustomThemeSpec) -> Palette {
+    let base = palette_for(if spec.is_light { vein.core.ThemeMode.Light } else { vein.core.ThemeMode.Dark })
+    let canvas = color_from_hex(spec.bg, base.canvas)
+    let sidebar = color_from_hex(spec.sidebar_bg, base.sidebar)
+    let chrome = color_from_hex(spec.titlebar_bg, base.chrome)
+    let surface = color_from_hex(spec.panel_bg, base.surface)
+    let surface_elevated = color_from_hex(spec.panel_elevated, base.surface_elevated)
+    let surface_hover = color_from_hex(spec.hover_bg, base.surface_hover)
+    let surface_selected = color_from_hex(spec.selected_bg, base.surface_selected)
+    let border = color_from_hex(spec.border, base.border)
+    let border_strong = color_from_hex(spec.border_strong, base.border_strong)
+    let ink = color_from_hex(spec.text_primary, base.ink)
+    let ink_muted = color_from_hex(spec.text_secondary, base.ink_muted)
+    let ink_subtle = color_from_hex(spec.text_muted, base.ink_subtle)
+    let accent = color_from_hex(spec.accent, base.accent)
+    let accent_soft = color_from_hex(spec.accent_soft, color_alpha(accent, if spec.is_light { 0.12 } else { 0.18 }))
+    let danger = color_from_hex(spec.danger, base.danger)
+    let success = color_from_hex(spec.success, base.success)
+    let warn = color_from_hex(spec.warning, base.warn)
+    Palette {
+        canvas
+        sidebar
+        chrome
+        surface
+        surface_elevated
+        surface_hover
+        surface_active: color_alpha(surface_hover, if spec.is_light { 0.9 } else { 1.0 })
+        surface_selected
+        overlay_bg: surface
+        overlay_scrim: base.overlay_scrim
+        border
+        border_strong
+        hairline: color_alpha(border, 0.7)
+        ink
+        ink_muted
+        ink_subtle
+        ink_faint: color_alpha(ink_subtle, 0.72)
+        accent
+        accent_hover: accent
+        accent_soft
+        accent_ink: if spec.is_light { rgb(255u8, 255u8, 255u8) } else { canvas }
+        danger
+        danger_soft: color_alpha(danger, 0.14)
+        success
+        warn
+        git_modified: warn
+        git_added: success
+        git_untracked: success
+        git_conflict: danger
+        syn_keyword: base.syn_keyword
+        syn_type: base.syn_type
+        syn_string: base.syn_string
+        syn_number: base.syn_number
+        syn_comment: ink_subtle
+        syn_func: accent
+        icon_folder: base.icon_folder
+        icon_code: base.icon_code
+        icon_md: base.icon_md
+        icon_data: base.icon_data
+        icon_image: base.icon_image
+        icon_video: base.icon_video
+        icon_audio: base.icon_audio
+        icon_archive: base.icon_archive
+        is_light: spec.is_light
+        is_high_contrast: false
+    }
+}
+
+pub fn palette_for_preset(
+    preset_id: str,
+    fallback: vein.core.ThemeMode,
+    custom_themes: [vein.core.CustomThemeSpec]
+) -> Palette {
+    let id = vein.core.ascii_lower(preset_id.trim())
+    if id.is_empty() { return palette_for(fallback) }
+    if id == "vein_dark" { return palette_for(vein.core.ThemeMode.Dark) }
+    if id == "vein_light" { return palette_for(vein.core.ThemeMode.Light) }
+    if id == "midnight" { return palette_for(vein.core.ThemeMode.Midnight) }
+    if id == "graphite" { return palette_for(vein.core.ThemeMode.Graphite) }
+    if id == "high_contrast" { return palette_for(vein.core.ThemeMode.HighContrast) }
+    if id == "github_dark" {
+        return palette_from_custom(vein.core.CustomThemeSpec {
+            id: "github_dark", name: "GitHub Dark", is_light: false
+            bg: "#0d1117", sidebar_bg: "#161b22", titlebar_bg: "#161b22"
+            panel_bg: "#161b22", panel_elevated: "#21262d"
+            hover_bg: "#1f242c", selected_bg: "#1f2d3d"
+            accent: "#58a6ff", accent_soft: "#1b2b42"
+            text_primary: "#e6edf3", text_secondary: "#8b949e", text_muted: "#6e7681"
+            border: "#30363d", border_strong: "#484f58"
+            danger: "#f85149", success: "#3fb950", warning: "#d29922"
+        })
+    }
+    if id == "github_light" {
+        return palette_from_custom(vein.core.CustomThemeSpec {
+            id: "github_light", name: "GitHub Light", is_light: true
+            bg: "#ffffff", sidebar_bg: "#f6f8fa", titlebar_bg: "#f6f8fa"
+            panel_bg: "#f6f8fa", panel_elevated: "#ffffff"
+            hover_bg: "#eaeef2", selected_bg: "#ddf4ff"
+            accent: "#0969da", accent_soft: "#ddf4ff"
+            text_primary: "#1f2328", text_secondary: "#59636e", text_muted: "#818b98"
+            border: "#d0d7de", border_strong: "#afb8c1"
+            danger: "#cf222e", success: "#1a7f37", warning: "#9a6700"
+        })
+    }
+    if id == "catppuccin_mocha" {
+        return palette_from_custom(vein.core.CustomThemeSpec {
+            id: "catppuccin_mocha", name: "Catppuccin Mocha", is_light: false
+            bg: "#1e1e2e", sidebar_bg: "#181825", titlebar_bg: "#181825"
+            panel_bg: "#313244", panel_elevated: "#45475a"
+            hover_bg: "#313244", selected_bg: "#3e3a59"
+            accent: "#cba6f7", accent_soft: "#332b47"
+            text_primary: "#cdd6f4", text_secondary: "#a6adc8", text_muted: "#7f849c"
+            border: "#45475a", border_strong: "#585b70"
+            danger: "#f38ba8", success: "#a6e3a1", warning: "#f9e2af"
+        })
+    }
+    if id == "catppuccin_latte" {
+        return palette_from_custom(vein.core.CustomThemeSpec {
+            id: "catppuccin_latte", name: "Catppuccin Latte", is_light: true
+            bg: "#eff1f5", sidebar_bg: "#e6e9ef", titlebar_bg: "#e6e9ef"
+            panel_bg: "#ccd0da", panel_elevated: "#ffffff"
+            hover_bg: "#dce0e8", selected_bg: "#e0d4f7"
+            accent: "#8839ef", accent_soft: "#e6daf9"
+            text_primary: "#4c4f69", text_secondary: "#6c6f85", text_muted: "#8c8fa1"
+            border: "#bcc0cc", border_strong: "#acb0be"
+            danger: "#d20f39", success: "#40a02b", warning: "#df8e1d"
+        })
+    }
+    if id == "tokyo_night" {
+        return palette_from_custom(vein.core.CustomThemeSpec {
+            id: "tokyo_night", name: "Tokyo Night", is_light: false
+            bg: "#1a1b26", sidebar_bg: "#16161e", titlebar_bg: "#16161e"
+            panel_bg: "#24283b", panel_elevated: "#2f3549"
+            hover_bg: "#292e42", selected_bg: "#2e3c64"
+            accent: "#7aa2f7", accent_soft: "#243154"
+            text_primary: "#c0caf5", text_secondary: "#9aa5ce", text_muted: "#565f89"
+            border: "#3b4261", border_strong: "#545c7e"
+            danger: "#f7768e", success: "#9ece6a", warning: "#e0af68"
+        })
+    }
+    if id == "nord" {
+        return palette_from_custom(vein.core.CustomThemeSpec {
+            id: "nord", name: "Nord", is_light: false
+            bg: "#2e3440", sidebar_bg: "#272c36", titlebar_bg: "#272c36"
+            panel_bg: "#3b4252", panel_elevated: "#434c5e"
+            hover_bg: "#3b4252", selected_bg: "#3c4f63"
+            accent: "#88c0d0", accent_soft: "#354856"
+            text_primary: "#eceff4", text_secondary: "#d8dee9", text_muted: "#81a1c1"
+            border: "#4c566a", border_strong: "#616e88"
+            danger: "#bf616a", success: "#a3be8c", warning: "#ebcb8b"
+        })
+    }
+    if id == "rose_pine" {
+        return palette_from_custom(vein.core.CustomThemeSpec {
+            id: "rose_pine", name: "Rosé Pine", is_light: false
+            bg: "#191724", sidebar_bg: "#1f1d2e", titlebar_bg: "#1f1d2e"
+            panel_bg: "#26233a", panel_elevated: "#312e48"
+            hover_bg: "#2a273f", selected_bg: "#3a334f"
+            accent: "#ebbcba", accent_soft: "#382b37"
+            text_primary: "#e0def4", text_secondary: "#908caa", text_muted: "#6e6a86"
+            border: "#403d52", border_strong: "#524f67"
+            danger: "#eb6f92", success: "#9ccfd8", warning: "#f6c177"
+        })
+    }
+    for spec in custom_themes {
+        if vein.core.ascii_lower(spec.id.trim()) == id {
+            return palette_from_custom(spec)
+        }
+    }
+    palette_for(fallback)
+}
+
+pub fn active_palette(st: AppState) -> Palette {
+    palette_for_preset(st.engine.config.theme_preset, st.engine.config.view.theme, st.custom_themes.view_of())
+}
+
+pub fn color_for_tone(p: Palette, tone: syntax.Tone) -> ui.Color {
+    match tone {
+        syntax.Tone.Keyword | syntax.Tone.Operator => p.syn_keyword
+        syntax.Tone.Type | syntax.Tone.Property => p.syn_type
+        syntax.Tone.StringLit | syntax.Tone.Addition => p.syn_string
+        syntax.Tone.Number | syntax.Tone.Constant => p.syn_number
+        syntax.Tone.Comment => p.syn_comment
+        syntax.Tone.Function => p.syn_func
+        syntax.Tone.Deletion => p.danger
+        _ => p.ink
+    }
+}
+
+/// Crisp, minimal vector SF Symbols (T3 Code / Linear aesthetic — NO Finder blue folders, NO muddy brown boxes).
+pub fn glyph_symbol_for_category(cat: vein.core.FileCategory) -> str {
+    match cat {
+        vein.core.FileCategory.Folder => "folder"
+        vein.core.FileCategory.Code => "chevron.left.forwardslash.chevron.right"
+        vein.core.FileCategory.Markdown => "doc.plaintext"
+        vein.core.FileCategory.Data => "curlybraces"
+        vein.core.FileCategory.Image => "photo"
+        vein.core.FileCategory.Video => "film"
+        vein.core.FileCategory.Audio => "waveform"
+        vein.core.FileCategory.Archive => "archivebox"
+        vein.core.FileCategory.Document => "doc.text"
+        vein.core.FileCategory.Other => "doc"
+    }
+}
+
+pub fn glyph_color_for_category(p: Palette, cat: vein.core.FileCategory) -> ui.Color {
+    match cat {
+        vein.core.FileCategory.Folder => p.icon_folder
+        vein.core.FileCategory.Code => p.icon_code
+        vein.core.FileCategory.Markdown => p.icon_md
+        vein.core.FileCategory.Data => p.icon_data
+        vein.core.FileCategory.Image => p.icon_image
+        vein.core.FileCategory.Video => p.icon_video
+        vein.core.FileCategory.Audio => p.icon_audio
+        vein.core.FileCategory.Archive => p.icon_archive
+        vein.core.FileCategory.Document => p.ink_muted
+        vein.core.FileCategory.Other => p.ink_subtle
+    }
+}
+
+pub fn sf_symbol_for_place(kind: vein.core.PlaceKind) -> str {
+    match kind {
+        vein.core.PlaceKind.Home => "sparkles"
+        vein.core.PlaceKind.Personal => "house"
+        vein.core.PlaceKind.Favorite => "folder"
+        vein.core.PlaceKind.Vault => "lock.fill"
+        vein.core.PlaceKind.Volume => "internaldrive"
+        vein.core.PlaceKind.Cloud => "cloud"
+    }
+}
+
+pub fn git_badge_text(st: vein.core.GitFileState) -> str {
+    vein.core.git_badge(st)
+}
+
+pub fn git_badge_color(p: Palette, st: vein.core.GitFileState) -> ui.Color {
+    match st {
+        vein.core.GitFileState.Modified => p.git_modified
+        vein.core.GitFileState.Added | vein.core.GitFileState.Renamed => p.git_added
+        vein.core.GitFileState.Untracked => p.git_untracked
+        vein.core.GitFileState.Deleted | vein.core.GitFileState.Conflict => p.git_conflict
+        _ => p.ink_subtle
+    }
+}
+
+pub fn density_label(d: vein.core.Density) -> str {
+    vein.core.density_label(d)
+}
+
+pub fn theme_label(t: vein.core.ThemeMode) -> str {
+    vein.core.theme_label(t)
+}
+
+pub fn folder_tint_color(p: Palette, idx: u8) -> ui.Color {
+    if p.is_light {
+        if idx == 1u8 { return rgb(37u8, 99u8, 235u8) }    // Blue
+        if idx == 2u8 { return rgb(124u8, 58u8, 237u8) }   // Violet
+        if idx == 3u8 { return rgb(219u8, 39u8, 119u8) }   // Pink
+        if idx == 4u8 { return rgb(220u8, 38u8, 38u8) }    // Red
+        if idx == 5u8 { return rgb(234u8, 88u8, 12u8) }    // Orange
+        if idx == 6u8 { return rgb(202u8, 138u8, 4u8) }    // Amber
+        if idx == 7u8 { return rgb(22u8, 163u8, 74u8) }    // Green
+        if idx == 8u8 { return rgb(13u8, 148u8, 136u8) }   // Teal
+        return p.icon_folder
+    }
+    if idx == 1u8 { return rgb(96u8, 165u8, 250u8) }       // Blue
+    if idx == 2u8 { return rgb(167u8, 139u8, 250u8) }      // Violet
+    if idx == 3u8 { return rgb(244u8, 114u8, 182u8) }      // Pink
+    if idx == 4u8 { return rgb(248u8, 113u8, 113u8) }      // Red
+    if idx == 5u8 { return rgb(251u8, 146u8, 60u8) }       // Orange
+    if idx == 6u8 { return rgb(250u8, 204u8, 21u8) }       // Amber
+    if idx == 7u8 { return rgb(74u8, 222u8, 128u8) }       // Green
+    if idx == 8u8 { return rgb(45u8, 212u8, 191u8) }       // Teal
+    p.icon_folder
+}
+
+pub fn category_label(c: vein.core.FileCategory) -> str {
+    vein.core.category_label(c)
+}

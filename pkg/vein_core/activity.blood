@@ -1,0 +1,139 @@
+namespace vein.core
+
+@derive(Eq, Show, std.Json)
+pub struct ActivityEvent {
+    ts_ns: i64
+    path: str
+    actor: str
+    action: str
+    detail: str = ""
+}
+
+pub fn activity_log_path() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? "/tmp"
+    std.path.join(std.path.join(home, ".config/vein"), "activity.jsonl")
+}
+
+priv fn clean_tab(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if b == 9u8 || b == 10u8 || b == 13u8 {
+            out.push_byte(32u8)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() ?? ""
+}
+
+/// Appends a durable activity record (`ts_ns\tpath\tactor\taction\tdetail\n`) to Vein's
+/// local activity ledger (`~/.config/vein/activity.jsonl`).
+pub fn record_activity(
+    path: str,
+    action: str,
+    detail: str,
+    now_ns: i64
+) needs { std.sys.Fs, std.sys.Env, MacBridge } {
+    if path.is_empty() || path.starts_with("vein://") { return }
+    let norm = std.path.normalize(path)
+    let log_path = activity_log_path()
+    if parent_dir(log_path) is .Some(dir) {
+        let _ = try { std.sys.Fs.make_dir_all(dir)? } catch { _ => () }
+    }
+    let actor = MacBridge.current_username()
+    let line = "${now_ns}\t${clean_tab(norm)}\t${clean_tab(actor)}\t${clean_tab(action)}\t${clean_tab(detail)}\n"
+    let existing = try { std.sys.Fs.read_text(log_path)? } catch { _ => "" }
+    // Keep ledger bounded (~2000 most recent lines) so reads stay <1ms
+    let next_text = if existing.len() > 262144u64 {
+        let cut = existing.len() - 131072u64
+        let nl = cut
+        while nl < existing.len() && existing.byte(nl) != 10u8 { nl += 1u64 }
+        let start = if nl + 1u64 < existing.len() { nl + 1u64 } else { cut }
+        let tail: view str = existing[start..existing.len()]
+        "${tail.to_owned()}$line"
+    } else {
+        "$existing$line"
+    }
+    let _ = try { std.sys.Fs.write_atomic(log_path, std.bytes.of_str(next_text))? } catch { _ => () }
+}
+
+priv fn parse_activity_line(line: str) -> Option<ActivityEvent> {
+    if line.trim().is_empty() { return .None }
+    let parts = line.split("\t")
+    if parts.len() < 4u64 { return .None }
+    let ts = parse_i64(parts[0])
+    let path = parts[1].clone()
+    let actor = parts[2].clone()
+    let action = parts[3].clone()
+    let detail = if parts.len() >= 5u64 { parts[4].clone() } else { "" }
+    .Some(ActivityEvent { ts_ns: ts, path, actor, action, detail })
+}
+
+/// Loads all recorded activity for `path` (newest first) and always appends a fallback
+/// origin event `"Discovered"` dated `discovered_ns` so every file has a complete timeline.
+pub fn load_activity_for_path(
+    path: str,
+    discovered_ns: i64,
+    now_ns: i64
+) -> Vec<ActivityEvent> needs { std.sys.Fs, std.sys.Env } {
+    let norm = std.path.normalize(path)
+    let log_path = activity_log_path()
+    let text = try { std.sys.Fs.read_text(log_path)? } catch { _ => "" }
+    let matched: Vec<ActivityEvent> = []
+    if !text.is_empty() {
+        let lines = text.split("\n")
+        for ln in lines {
+            if parse_activity_line(ln) is .Some(ev) {
+                if ev.path == norm {
+                    matched.push(ev)
+                }
+            }
+        }
+    }
+    // Reverse to newest-first
+    let out: Vec<ActivityEvent> = []
+    let n = matched.len()
+    for i in 0u64..n {
+        out.push(matched[n - 1u64 - i].clone())
+        if out.len() >= 25u64 { break }
+    }
+    let origin_ts = if discovered_ns > 0i64 { discovered_ns } else { now_ns }
+    out.push(ActivityEvent {
+        ts_ns: origin_ts
+        path: norm
+        actor: ""
+        action: "Discovered"
+        detail: "First seen by Vein"
+    })
+    out
+}
+
+/// Returns up to `limit` distinct recent file paths from Vein's activity log (newest first).
+pub fn recent_activity_files(limit: u64) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let log_path = activity_log_path()
+    let text = try { std.sys.Fs.read_text(log_path)? } catch { _ => "" }
+    if text.is_empty() { return [] }
+    let lines = text.split("\n")
+    let out: Vec<str> = []
+    let n = lines.len()
+    for i in 0u64..n {
+        if out.len() >= limit { break }
+        let ln = lines[n - 1u64 - i]
+        if parse_activity_line(ln) is .Some(ev) {
+            if ev.action == "Trashed" || ev.action == "Deleted" { continue }
+            let seen = false
+            for p in out {
+                if p == ev.path { seen = true; break }
+            }
+            if !seen {
+                let exists = try {
+                    let st = std.sys.Fs.lstat(ev.path)?
+                    st.kind == std.sys.FileKind.File
+                } catch { _ => false }
+                if exists { out.push(ev.path) }
+            }
+        }
+    }
+    out
+}

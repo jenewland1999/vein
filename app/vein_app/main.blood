@@ -1,0 +1,1037 @@
+namespace vein.app
+
+/// Directly synchronizes Vein's scroll requests against `scene.eph` (`ui.engine.Ephemera`),
+/// feeds live viewport & scroll metrics back into `AppState` for virtualization and macOS-style
+/// overlay scrollbars, and executes interactive scrollbar scrubbing.
+pub fn sync_scene_scroll(mut s: AppState, mut scene: ui.Scene<Msg>) {
+    let t_ns = scene.now_ns
+
+    // Capture live window dimensions from root rect
+    if scene.rect_of(ui.key("root")) is .Some(rr) {
+        if rr.w > 120.0 { s.window_w = rr.w }
+        if rr.h > 120.0 { s.window_h = rr.h }
+    }
+
+    // Always capture live center_pane width for Home wrapping grid & responsive Gallery columns
+    let cp_id = ui.key("root").child("shell").child("workspace").child("center_pane")
+    if scene.rect_of(cp_id) is .Some(cr) {
+        if cr.w > 120.0 {
+            s.scroll_main_cw = cr.w
+        }
+    }
+
+    // 1. Explicit main-list reset (navigation, view mode switch, tab switch)
+    if s.scroll_reset_main {
+        s.scroll_reset_main = false
+        let ids = [id_details_scroll(s), id_gallery_scroll(s)]
+        for id in ids {
+            let cur = scene.eph.scroll_of(id)
+            if cur > 0.0 {
+                let _ = scene.eph.scroll_by(id, -cur, 0.0, t_ns)
+                scene.invalidate()
+            }
+        }
+        s.scroll_main_y = 0.0
+    }
+
+    // 2. Explicit inspector scroll reset on selection change
+    if s.scroll_reset_inspector {
+        s.scroll_reset_inspector = false
+        let iid = id_inspector_scroll(s)
+        let cur = scene.eph.scroll_of(iid)
+        if cur > 0.0 {
+            let _ = scene.eph.scroll_by(iid, -cur, 0.0, t_ns)
+            scene.invalidate()
+        }
+        s.scroll_insp_y = 0.0
+    }
+
+    // Track live scroll positions for sidebar, inspector, preview modal, and settings modal
+    let any_scrolled = false
+    let sbid = id_sidebar_scroll()
+    if scene.rect_of(sbid) is .Some(sbr) {
+        if sbr.h > 40.0 { s.scroll_sidebar_vh = sbr.h }
+    }
+    let cur_sb = scene.eph.scroll_of(sbid)
+    if (cur_sb - s.scroll_sidebar_y).abs() > 0.5 { any_scrolled = true }
+    s.scroll_sidebar_y = cur_sb
+
+    let iid = id_inspector_scroll(s)
+    if scene.rect_of(iid) is .Some(ir) {
+        if ir.h > 40.0 { s.scroll_insp_vh = ir.h }
+    }
+    let cur_insp = scene.eph.scroll_of(iid)
+    if (cur_insp - s.scroll_insp_y).abs() > 0.5 { any_scrolled = true }
+    s.scroll_insp_y = cur_insp
+
+    if s.modal == ModalKind.UniversalPreview {
+        let pid = id_preview_scroll(s)
+        if scene.rect_of(pid) is .Some(pr) {
+            if pr.h > 40.0 { s.scroll_prev_vh = pr.h }
+        }
+        let cur_prev = scene.eph.scroll_of(pid)
+        if (cur_prev - s.scroll_prev_y).abs() > 0.5 { any_scrolled = true }
+        s.scroll_prev_y = cur_prev
+    }
+
+    if s.modal.clone() is ModalKind.Settings { .. } {
+        let sid = id_settings_scroll()
+        if scene.rect_of(sid) is .Some(sr) {
+            if sr.h > 40.0 { s.scroll_set_vh = sr.h }
+        }
+        let cur_set = scene.eph.scroll_of(sid)
+        if (cur_set - s.scroll_set_y).abs() > 0.5 { any_scrolled = true }
+        s.scroll_set_y = cur_set
+    }
+
+    // 3. Safety clamp + scroll-into-view + interactive scrollbar scrub for active main view
+    let prefs = current_view_prefs(s)
+    let mode = effective_display_mode(s)
+    let dm = vein.core.density_metrics(prefs.density)
+    let main_most: f32 = 0.0
+    let main_scroll_id = if mode == vein.core.ViewMode.Gallery { id_gallery_scroll(s) } else { id_details_scroll(s) }
+
+    if !is_on_start(s) {
+        let (cols, stride) = match mode {
+            vein.core.ViewMode.Gallery => (gallery_cols_for_state(s), gallery_card_height_for_state(s) + 12.0)
+            _ => (1u64, dm.row_height + 1.0)
+        }
+        let vh: f32 = match scene.rect_of(main_scroll_id) {
+            .Some(r) => if r.h > 40.0 { r.h } else { 560.0 }
+            .None => 560.0
+        }
+        s.scroll_main_vh = vh
+        let total = s.entries.len()
+        let total_rows = if total == 0u64 { 0u64 } else { (total + cols - 1u64) / cols }
+        let content_h = total_rows.to_f32() * stride + 28.0
+        main_most = if content_h > vh { content_h - vh } else { 0.0 }
+        let cur = scene.eph.scroll_of(main_scroll_id)
+
+        // Never allow a short folder to remain scrolled past its content!
+        if cur > main_most + 0.5 {
+            let _ = scene.eph.scroll_by(main_scroll_id, main_most - cur, main_most, t_ns)
+            scene.invalidate()
+        }
+
+        if s.scroll_ensure_idx is .Some(idx) {
+            s.scroll_ensure_idx = .None
+            let row_idx = idx / cols
+            let item_top = row_idx.to_f32() * stride
+            let item_bot = item_top + stride
+            let latest = scene.eph.scroll_of(main_scroll_id)
+            let target = if item_top < latest {
+                item_top
+            } else if item_bot > latest + vh - 16.0 {
+                item_bot - vh + 24.0
+            } else {
+                latest
+            }
+            let clamped = if target < 0.0 { 0.0 } else if target > main_most { main_most } else { target }
+            let delta = clamped - latest
+            if delta > 0.5 || delta < -0.5 {
+                let _ = scene.eph.scroll_by(main_scroll_id, delta, main_most, t_ns)
+                scene.invalidate()
+            }
+        }
+
+        let after_main = scene.eph.scroll_of(main_scroll_id)
+        if (after_main - s.scroll_main_y).abs() > 0.5 {
+            any_scrolled = true
+            scene.invalidate()
+        }
+        s.scroll_main_y = after_main
+    } else {
+        s.scroll_ensure_idx = .None
+    }
+
+    // 4. Interactive scrollbar click/drag scrubbing (`Msg.ScrollToFrac`)
+    if !s.pending_scroll_target.is_empty() && s.pending_scroll_frac >= 0.0 {
+        let tgt = s.pending_scroll_target.clone()
+        let frac = s.pending_scroll_frac
+        s.pending_scroll_target = ""
+        s.pending_scroll_frac = -1.0
+        if tgt == "main" && !is_on_start(s) && main_most > 0.0 {
+            let cur = scene.eph.scroll_of(main_scroll_id)
+            let desired = frac * main_most
+            let _ = scene.eph.scroll_by(main_scroll_id, desired - cur, main_most, t_ns)
+            s.scroll_main_y = scene.eph.scroll_of(main_scroll_id)
+            scene.invalidate()
+            any_scrolled = true
+        } else if tgt == "sidebar" {
+            let est_most: f32 = 720.0
+            let cur = scene.eph.scroll_of(sbid)
+            let desired = frac * est_most
+            let _ = scene.eph.scroll_by(sbid, desired - cur, est_most, t_ns)
+            s.scroll_sidebar_y = scene.eph.scroll_of(sbid)
+            scene.invalidate()
+            any_scrolled = true
+        } else if tgt == "inspector" {
+            let est_most: f32 = 900.0
+            let cur = scene.eph.scroll_of(iid)
+            let desired = frac * est_most
+            let _ = scene.eph.scroll_by(iid, desired - cur, est_most, t_ns)
+            s.scroll_insp_y = scene.eph.scroll_of(iid)
+            scene.invalidate()
+            any_scrolled = true
+        } else if tgt == "preview" && s.modal == ModalKind.UniversalPreview {
+            let pid = id_preview_scroll(s)
+            let line_cnt = match s.preview { .Some(doc) => doc.line_count, .None => 40u64 }
+            let est_h = (line_cnt.to_f32() * 20.0) + 120.0
+            let est_most = if est_h > s.scroll_prev_vh { est_h - s.scroll_prev_vh } else { 400.0 }
+            let cur = scene.eph.scroll_of(pid)
+            let desired = frac * est_most
+            let _ = scene.eph.scroll_by(pid, desired - cur, est_most, t_ns)
+            s.scroll_prev_y = scene.eph.scroll_of(pid)
+            scene.invalidate()
+            any_scrolled = true
+        } else if tgt == "settings" {
+            let sid = id_settings_scroll()
+            let est_most: f32 = 520.0
+            let cur = scene.eph.scroll_of(sid)
+            let desired = frac * est_most
+            let _ = scene.eph.scroll_by(sid, desired - cur, est_most, t_ns)
+            s.scroll_set_y = scene.eph.scroll_of(sid)
+            scene.invalidate()
+            any_scrolled = true
+        }
+    }
+
+    // 5. Auto-scrollbar fade timer
+    if any_scrolled {
+        s.scroll_active_frames = 70u64
+    } else if s.scroll_active_frames > 0u64 {
+        s.scroll_active_frames -= 1u64
+        if s.scroll_active_frames == 0u64 {
+            scene.invalidate()
+        }
+    }
+}
+
+priv fn rect_contains(r: ui.Rect, x: f32, y: f32) -> bool {
+    x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h
+}
+
+/// Hit-tests a right-click point `(x, y)` against inline tabs, column headers, visible rows, or gallery cards.
+priv fn resolve_right_click(s: AppState, scene: ui.Scene<Msg>, x: f32, y: f32, shift_held: bool) -> Msg {
+    let tabs_base = ui.key("root").child("shell").child("hdr_wrap").child("header").child("inline_tabs")
+    for i in 0u64..s.tabs.len() {
+        if scene.rect_of(tabs_base.child("itab_$i")) is .Some(tr) {
+            if rect_contains(tr, x, y) {
+                return Msg.OpenTabContextMenu { idx: i, x, y }
+            }
+        }
+    }
+
+    let hdr_id = ui.key("root").child("shell").child("workspace").child("center_pane").child("col_hdr")
+    if scene.rect_of(hdr_id) is .Some(hr) {
+        if rect_contains(hr, x, y) {
+            return Msg.OpenCustomContextMenuShift { x, y, target_idx: .None, for_columns: true, shift_held }
+        }
+    }
+
+    let mode = effective_display_mode(s)
+    let n = s.entries.len()
+    match mode {
+        vein.core.ViewMode.Gallery => {
+            let base = id_gallery_scroll(s)
+            let cols = gallery_cols_for_state(s)
+            for i in 0u64..n {
+                let r = i / cols
+                if scene.rect_of(base.child("grow_$r").child("gc_$i")) is .Some(rr) {
+                    if rect_contains(rr, x, y) {
+                        return Msg.OpenCustomContextMenuShift { x, y, target_idx: .Some(i), for_columns: false, shift_held }
+                    }
+                }
+            }
+        }
+        _ => {
+            let base = id_details_scroll(s)
+            for i in 0u64..n {
+                if scene.rect_of(base.child("row_$i")) is .Some(rr) {
+                    if rect_contains(rr, x, y) {
+                        return Msg.OpenCustomContextMenuShift { x, y, target_idx: .Some(i), for_columns: false, shift_held }
+                    }
+                }
+            }
+        }
+    }
+
+    Msg.OpenCustomContextMenuShift { x, y, target_idx: .None, for_columns: false, shift_held }
+}
+
+/// Hit-tests an AppKit middle-click point `(x, y)` against inline tabs to close them.
+priv fn resolve_middle_click(s: AppState, scene: ui.Scene<Msg>, x: f32, y: f32) -> Option<Msg> {
+    let tabs_base = ui.key("root").child("shell").child("hdr_wrap").child("header").child("inline_tabs")
+    for i in 0u64..s.tabs.len() {
+        if scene.rect_of(tabs_base.child("itab_$i")) is .Some(tr) {
+            if rect_contains(tr, x, y) {
+                return .Some(Msg.CloseTab { idx: i })
+            }
+        }
+    }
+    .None
+}
+
+/// Computes the inclusive-exclusive index window `[start, end)` of entries currently visible
+/// (plus a small overscan buffer) in Gallery view so thumbnail decoding stays fast and
+/// NEVER evicts visible thumbnails in large Screenshot / Photo folders!
+pub fn visible_thumb_window(s: AppState, scene: ui.Scene<Msg>) -> (u64, u64) {
+    let total = s.entries.len()
+    if total == 0u64 || is_on_start(s) { return (0u64, 0u64) }
+    let mode = effective_display_mode(s)
+    if mode != vein.core.ViewMode.Gallery {
+        return (0u64, 0u64)
+    }
+    let scroll_id = id_gallery_scroll(s)
+    let cols = gallery_cols_for_state(s)
+    let stride = gallery_card_height_for_state(s) + 12.0
+    let scroll_y = scene.eph.scroll_of(scroll_id)
+    let vh: f32 = match scene.rect_of(scroll_id) {
+        .Some(r) => if r.h > 40.0 { r.h } else { 720.0 }
+        .None => 720.0
+    }
+    let safe_stride = if stride > 1.0 { stride } else { 180.0 }
+    let first_vis_row: u64 = if scroll_y > 0.0 { (scroll_y / safe_stride).to_u64() } else { 0u64 }
+    let vis_rows: u64 = ((vh / safe_stride).to_u64()) + 2u64
+    let start_row = if first_vis_row > 2u64 { first_vis_row - 2u64 } else { 0u64 }
+    let end_row = first_vis_row + vis_rows + 3u64
+    let start_idx = start_row * cols
+    let end_idx = end_row * cols
+    let clamped_start = if start_idx > total { total } else { start_idx }
+    let clamped_end = if end_idx > total { total } else { end_idx }
+    (clamped_start, clamped_end)
+}
+
+/// Computes the strict on-screen Gallery index window `[vis_start, vis_end)` and the
+/// 1-row overscan window `[ov_start, ov_end)` for viewport-prioritized thumbnail scheduling.
+pub fn exact_visible_gallery_window(s: AppState, scene: ui.Scene<Msg>) -> (u64, u64, u64, u64) {
+    let total = s.entries.len()
+    if total == 0u64 || is_on_start(s) { return (0u64, 0u64, 0u64, 0u64) }
+    let mode = effective_display_mode(s)
+    if mode != vein.core.ViewMode.Gallery {
+        return (0u64, 0u64, 0u64, 0u64)
+    }
+    let scroll_id = id_gallery_scroll(s)
+    let cols = gallery_cols_for_state(s)
+    let stride = gallery_card_height_for_state(s) + 12.0
+    let scroll_y = scene.eph.scroll_of(scroll_id)
+    let vh: f32 = match scene.rect_of(scroll_id) {
+        .Some(r) => if r.h > 40.0 { r.h } else { 720.0 }
+        .None => 720.0
+    }
+    let safe_stride = if stride > 1.0 { stride } else { 180.0 }
+    let first_vis_row: u64 = if scroll_y > 0.0 { (scroll_y / safe_stride).to_u64() } else { 0u64 }
+    let exact_vis_rows: u64 = ((vh / safe_stride).to_u64()) + 1u64
+    let vis_end_row = first_vis_row + exact_vis_rows
+    let ov_start_row = if first_vis_row > 0u64 { first_vis_row - 1u64 } else { 0u64 }
+    let ov_end_row = vis_end_row + 1u64
+
+    let raw_vis_start = first_vis_row * cols
+    let raw_vis_end = vis_end_row * cols
+    let raw_ov_start = ov_start_row * cols
+    let raw_ov_end = ov_end_row * cols
+
+    let vis_start = if raw_vis_start > total { total } else { raw_vis_start }
+    let vis_end = if raw_vis_end > total { total } else { raw_vis_end }
+    let ov_start = if raw_ov_start > total { total } else { raw_ov_start }
+    let ov_end = if raw_ov_end > total { total } else { raw_ov_end }
+    (vis_start, vis_end, ov_start, ov_end)
+}
+
+priv fn upload_preview_hi_res(mut s: AppState, mut sh: ui.Window, move dec: vein.core.DecodedThumb) needs { ui.WindowHost } {
+    let id = sh.upload_image(dec.rgba.view_of(), dec.width, dec.height)
+    if s.preview_hi_res is .Some(old_hi) {
+        sh.release_image(old_hi.image_id)
+    }
+    s.preview_hi_res = .Some(ThumbEntry { image_id: id, width: dec.width, height: dec.height })
+}
+
+/// Non-blocking GCD thumbnail pumper: drains up to 6 ready decoded thumbnails per frame into
+/// GPU textures, renders live PDF / Video / Office visuals for Universal Preview, dispatches
+/// priority requests for Preview (1600px) & Inspector (960px), and drives the cancellable
+/// viewport-prioritized Gallery thumbnail queue via `MacBridge.set_thumbnail_viewport`.
+pub fn pump_thumbnails(
+    mut s: AppState,
+    scene: ui.Scene<Msg>,
+    mut sh: ui.Window
+) -> bool needs { ui.WindowHost, vein.core.MacBridge } {
+    let uploaded = false
+    let drained: u64 = 0u64
+
+    // Drain ready decoded thumbnails from GCD worker pool (cap 6 uploads/frame for 120fps)
+    while drained < 6u64 {
+        let .Some(res) = vein.core.MacBridge.poll_thumbnail() else { break }
+        let rpath = res.path.clone()
+        let _ = s.thumb_requested.remove(rpath)
+        match move res.thumb {
+            .Some(dec) => {
+                let is_hi_res = !s.preview_hi_res_path.is_empty()
+                    && rpath == s.preview_hi_res_path
+                    && (dec.width > 700u64 || dec.height > 700u64)
+                let id = sh.upload_image(dec.rgba.view_of(), dec.width, dec.height)
+                if is_hi_res {
+                    if s.preview_hi_res is .Some(old_hi) {
+                        sh.release_image(old_hi.image_id)
+                    }
+                    s.preview_hi_res = .Some(ThumbEntry { image_id: id, width: dec.width, height: dec.height })
+                } else {
+                    if s.thumbs.remove(rpath.clone()) is .Some(old) {
+                        sh.release_image(old.image_id)
+                    }
+                    s.thumbs.insert(rpath.clone(), ThumbEntry { image_id: id, width: dec.width, height: dec.height })
+                }
+                uploaded = true
+                drained += 1u64
+            }
+            .None => {
+                let _ = s.thumb_failed.insert(rpath.clone())
+            }
+        }
+    }
+
+    let (vis_start, vis_end, ov_start, ov_end) = exact_visible_gallery_window(s, scene)
+    let sel_opt = selected_entry(s)
+
+    // Priority 0: Universal Preview live PDF, Office visual fallback, Video playback/scrubbing, or 1600px Image
+    if s.modal == ModalKind.UniversalPreview {
+        if sel_opt is .Some(sel) {
+            let handled_special = false
+            if s.preview is .Some(doc) {
+                if doc.kind == vein.core.PreviewKind.Pdf {
+                    handled_special = true
+                    let pkey = "${sel.path}::${s.preview_pdf_page}"
+                    if s.preview_pdf_rendered_key != pkey {
+                        s.preview_pdf_rendered_key = pkey
+                        if vein.core.MacBridge.render_pdf_page(sel.path, s.preview_pdf_page, 1600u64) is .Some(dec) {
+                            upload_preview_hi_res(mut s, mut sh, move dec)
+                            uploaded = true
+                        }
+                    }
+                } else if doc.kind == vein.core.PreviewKind.Office && s.preview_office_visual {
+                    handled_special = true
+                    if s.preview_ql_rendered_path != sel.path {
+                        s.preview_ql_rendered_path = sel.path.clone()
+                        if vein.core.MacBridge.qlmanage_thumbnail(sel.path, 1400u64) is .Some(dec) {
+                            upload_preview_hi_res(mut s, mut sh, move dec)
+                            uploaded = true
+                        }
+                    }
+                } else if doc.kind == vein.core.PreviewKind.Video {
+                    handled_special = true
+                    if s.preview_video_playing {
+                        let audio_ms = vein.core.MacBridge.video_audio_time_ms()
+                        if !s.preview_video_muted && audio_ms > 0u64 {
+                            s.preview_video_ms = audio_ms
+                        } else {
+                            let raw_dt = if s.preview_video_last_tick_ns > 0i64 && s.now_ns > s.preview_video_last_tick_ns {
+                                (s.now_ns - s.preview_video_last_tick_ns) / 1000000i64
+                            } else {
+                                16i64
+                            }
+                            let dt_ms: u64 = if raw_dt > 200i64 { 200u64 } else if raw_dt < 0i64 { 0u64 } else { raw_dt.to_u64() }
+                            s.preview_video_ms += dt_ms
+                        }
+                        s.preview_video_last_tick_ns = s.now_ns
+                        if s.preview_video_duration_ms > 0u64 && s.preview_video_ms >= s.preview_video_duration_ms {
+                            s.preview_video_playing = false
+                            vein.core.MacBridge.video_audio_stop()
+                            s.preview_video_ms = 0u64
+                        }
+                        let bucket = s.preview_video_ms / 66u64
+                        let vkey = "${sel.path}::$bucket"
+                        if vkey != s.preview_video_rendered_key {
+                            s.preview_video_rendered_key = vkey
+                            if vein.core.MacBridge.video_decode_frame(sel.path, s.preview_video_ms, 960u64) is .Some(dec) {
+                                upload_preview_hi_res(mut s, mut sh, move dec)
+                                uploaded = true
+                            }
+                        }
+                    } else {
+                        let vkey = "${sel.path}::p::${s.preview_video_ms}"
+                        if vkey != s.preview_video_rendered_key {
+                            s.preview_video_rendered_key = vkey
+                            if vein.core.MacBridge.video_decode_frame(sel.path, s.preview_video_ms, 1280u64) is .Some(dec) {
+                                upload_preview_hi_res(mut s, mut sh, move dec)
+                                uploaded = true
+                            }
+                        }
+                    }
+                }
+            }
+            if !handled_special && vein.core.is_media_entry(sel) && s.preview_hi_res_path != sel.path && !s.thumb_failed.contains(sel.path) {
+                if s.preview_hi_res is .Some(old_hi) {
+                    sh.release_image(old_hi.image_id)
+                    s.preview_hi_res = .None
+                }
+                s.preview_hi_res_path = sel.path.clone()
+                let _ = s.thumb_requested.insert(sel.path.clone())
+                vein.core.MacBridge.request_thumbnail(sel.path, 1600u64)
+            }
+        }
+    } else {
+        if s.preview_hi_res is .Some(old_hi) {
+            sh.release_image(old_hi.image_id)
+            s.preview_hi_res = .None
+        }
+        if !s.preview_hi_res_path.is_empty() { s.preview_hi_res_path = "" }
+        if !s.preview_pdf_rendered_key.is_empty() { s.preview_pdf_rendered_key = "" }
+        if !s.preview_video_rendered_key.is_empty() { s.preview_video_rendered_key = "" }
+        if !s.preview_ql_rendered_path.is_empty() { s.preview_ql_rendered_path = "" }
+    }
+
+    // Safe eviction: only when cache > 256, and NEVER evict currently selected or visible window items!
+    if s.thumbs.len() > 256u64 {
+        let protected = Set.new<str>()
+        if sel_opt is .Some(sel) {
+            let _ = protected.insert(sel.path.clone())
+        }
+        for i in ov_start..ov_end {
+            let _ = protected.insert(s.entries[i].path.clone())
+        }
+        let keys = s.thumbs.keys_view()
+        let need_evict = s.thumbs.len() - 192u64
+        let to_evict: Vec<str> = []
+        for k in keys {
+            if to_evict.len() >= need_evict { break }
+            if !protected.contains(k) {
+                to_evict.push(k.clone())
+            }
+        }
+        for k in to_evict {
+            if s.thumbs.remove(k) is .Some(old) {
+                sh.release_image(old.image_id)
+            }
+        }
+    }
+
+    // Priority 1: Selected entry (crisp 960px Retina resolution for Inspector)
+    if sel_opt is .Some(sel) {
+        if vein.core.is_media_entry(sel)
+            && !s.thumbs.contains(sel.path)
+            && !s.thumb_failed.contains(sel.path)
+            && !s.thumb_requested.contains(sel.path)
+        {
+            let _ = s.thumb_requested.insert(sel.path.clone())
+            vein.core.MacBridge.request_thumbnail(sel.path, 960u64)
+        }
+    }
+
+    // Priority 2: Viewport-prioritized & cancellable Gallery thumbnail scheduler
+    let raw_gal_dim = (gallery_cell_width_for_state(s) * 2.0).to_u64()
+    let want_gal_dim: u64 = if raw_gal_dim < 256u64 { 256u64 } else if raw_gal_dim > 512u64 { 512u64 } else { raw_gal_dim }
+    let cols = gallery_cols_for_state(s)
+    let dens_ord: u64 = match current_view_prefs(s).density {
+        vein.core.Density.Compact => 0u64
+        vein.core.Density.Balanced => 1u64
+        vein.core.Density.Spacious => 2u64
+        vein.core.Density.Touch => 3u64
+    }
+    let sig = "${s.nav_gen}:${vis_start}:${vis_end}:${want_gal_dim}:${cols}:${dens_ord}:${s.entries.len()}"
+    if sig != s.thumb_viewport_sig {
+        s.thumb_viewport_sig = sig
+        s.thumb_viewport_gen += 1u64
+
+        // Prune thumb_requested to keep only items still inside overscan window (+ selected / preview hi-res)
+        let pruned_req = Set.new<str>()
+        if sel_opt is .Some(sel) {
+            if s.thumb_requested.contains(sel.path) {
+                let _ = pruned_req.insert(sel.path.clone())
+            }
+        }
+        if !s.preview_hi_res_path.is_empty() && s.thumb_requested.contains(s.preview_hi_res_path) {
+            let _ = pruned_req.insert(s.preview_hi_res_path.clone())
+        }
+        for i in ov_start..ov_end {
+            let p = s.entries[i].path
+            if s.thumb_requested.contains(p) {
+                let _ = pruned_req.insert(p.clone())
+            }
+        }
+        s.thumb_requested = move pruned_req
+
+        // Build strict priority order: center-outward on-screen items first, then overscan rows
+        let ordered_paths: Vec<str> = []
+        let seen_paths = Set.new<str>()
+        if vis_end > vis_start {
+            let mid = (vis_start + vis_end) / 2u64
+            let span = vis_end - vis_start
+            let e0 = s.entries[mid]
+            if vein.core.is_media_entry(e0) && !s.thumbs.contains(e0.path) && !s.thumb_failed.contains(e0.path) && !seen_paths.contains(e0.path) {
+                let _ = seen_paths.insert(e0.path.clone())
+                ordered_paths.push(e0.path.clone())
+            }
+            for d in 1u64..span {
+                if mid >= vis_start + d {
+                    let el = s.entries[mid - d]
+                    if vein.core.is_media_entry(el) && !s.thumbs.contains(el.path) && !s.thumb_failed.contains(el.path) && !seen_paths.contains(el.path) {
+                        let _ = seen_paths.insert(el.path.clone())
+                        ordered_paths.push(el.path.clone())
+                    }
+                }
+                let idx_r = mid + d
+                if idx_r < vis_end {
+                    let er = s.entries[idx_r]
+                    if vein.core.is_media_entry(er) && !s.thumbs.contains(er.path) && !s.thumb_failed.contains(er.path) && !seen_paths.contains(er.path) {
+                        let _ = seen_paths.insert(er.path.clone())
+                        ordered_paths.push(er.path.clone())
+                    }
+                }
+            }
+        }
+        for i in ov_start..vis_start {
+            let e = s.entries[i]
+            if vein.core.is_media_entry(e) && !s.thumbs.contains(e.path) && !s.thumb_failed.contains(e.path) && !seen_paths.contains(e.path) {
+                let _ = seen_paths.insert(e.path.clone())
+                ordered_paths.push(e.path.clone())
+            }
+        }
+        for i in vis_end..ov_end {
+            let e = s.entries[i]
+            if vein.core.is_media_entry(e) && !s.thumbs.contains(e.path) && !s.thumb_failed.contains(e.path) && !seen_paths.contains(e.path) {
+                let _ = seen_paths.insert(e.path.clone())
+                ordered_paths.push(e.path.clone())
+            }
+        }
+
+        for p in ordered_paths {
+            let _ = s.thumb_requested.insert(p.clone())
+        }
+        let joined = if ordered_paths.is_empty() { "" } else { std.text.join(ordered_paths, "\n") }
+        vein.core.MacBridge.set_thumbnail_viewport(joined, want_gal_dim, s.thumb_viewport_gen)
+    }
+    uploaded
+}
+
+priv struct WinSlot {
+    id: u64
+    st: AppState
+    fonts_checked: bool = false
+    last_is_light: bool = false
+}
+
+priv fn find_win_idx(wins: [WinSlot], id: u64) -> Option<u64> {
+    for i in 0u64..wins.len() {
+        if wins[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn send_win_msg(mut r: ui.app.Runner<u64, Msg>, mut st: AppState, wid: u64, move m: Msg) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, ui.WindowHost, vein.core.MacBridge } {
+    let _ = r.send(mut st, wid, move m, |mut st: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>| {
+        st.now_ns = std.sys.Clock.wall().ns
+        update_state(mut st, move msg, mut cmds)
+    })
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost, vein.macos.VeinMacSys, vein.macos.Live } {
+        let args = std.os.args()
+        let start_path: Option<str> = if !args.is_empty() && !args[0].starts_with("-") {
+            .Some(args[0].clone())
+        } else {
+            .None
+        }
+        // Use wall-clock Unix UTC nanoseconds (fixes the "Just now" timestamp bug!)
+        let now_ns = std.sys.Clock.wall().ns
+        let primary_st = init_state(start_path, now_ns)
+        primary_st.window_id = 1u64
+        let primary_light = active_palette(primary_st).is_light
+
+        // Install AppKit right-click & middle-click local monitor for custom in-app menus & tab closing
+        vein.core.MacBridge.install_right_click_monitor()
+
+        let r = ui.app.Runner.open<u64, Msg>()
+        defer r.close()
+        r.set_idle_wait_ms(16u64)
+
+        // Register Geist Sans & Geist Mono faces on the runner
+        r.font(FACE_UI_REG, "Geist", 0u8)
+        r.font(FACE_UI_MED, "Geist", 1u8)
+        r.font(FACE_UI_SEMI, "Geist", 2u8)
+        r.font(FACE_UI_BOLD, "Geist", 3u8)
+        r.font(FACE_CODE_REG, "Geist Mono", 0u8)
+        r.font(FACE_CODE_MED, "Geist Mono", 1u8)
+
+        let wins: Vec<WinSlot> = [
+            WinSlot { id: 1u64, st: move primary_st, fonts_checked: false, last_is_light: primary_light }
+        ]
+        let next_win_id: u64 = 2u64
+        let active_win_id: u64 = 1u64
+        let opened = false
+        let clean = true
+        defer { if !clean { r.abort_turn() } }
+
+        while !r.should_exit() {
+            clean = false
+
+            // 1. Process pending new windows, detached tabs, cross-window merges, and window closes
+            let cur_count = wins.len()
+            for i in 0u64..cur_count {
+                if wins[i].st.pending_new_window_path is .Some(p) {
+                    let target_path = p.clone()
+                    wins[i].st.pending_new_window_path = .None
+                    let wid = next_win_id
+                    next_win_id += 1u64
+                    let init_arg: Option<str> = if target_path.is_empty() || target_path == "vein://start" || target_path.starts_with("vein://") {
+                        .None
+                    } else {
+                        .Some(target_path.clone())
+                    }
+                    let ns = init_state(init_arg, std.sys.Clock.wall().ns)
+                    ns.window_id = wid
+                    if target_path.starts_with("vein://") && target_path != "vein://start" {
+                        ns.tabs = [TabState {
+                            id: 1u64
+                            path: target_path.clone()
+                            title: tab_title_for_path(target_path)
+                            history: [target_path.clone()]
+                            history_idx: 0u64
+                        }]
+                        ns.active_tab = 0u64
+                        let dummy_cmds = ui.Cmds.new<Msg>()
+                        reload_current(mut ns, mut dummy_cmds)
+                    }
+                    let is_l = active_palette(ns).is_light
+                    wins.push(WinSlot { id: wid, st: move ns, fonts_checked: false, last_is_light: is_l })
+                    active_win_id = wid
+                }
+                if wins[i].st.pending_detach_tab is .Some(tab) {
+                    let detached = tab.clone()
+                    wins[i].st.pending_detach_tab = .None
+                    let wid = next_win_id
+                    next_win_id += 1u64
+                    let init_arg: Option<str> = if detached.path.is_empty() || detached.path.starts_with("vein://") {
+                        .None
+                    } else {
+                        .Some(detached.path.clone())
+                    }
+                    let ns = init_state(init_arg, std.sys.Clock.wall().ns)
+                    ns.window_id = wid
+                    if detached.id >= ns.next_tab_id {
+                        ns.next_tab_id = detached.id + 1u64
+                    }
+                    ns.tabs = [move detached]
+                    ns.active_tab = 0u64
+                    let dummy_cmds = ui.Cmds.new<Msg>()
+                    reload_current(mut ns, mut dummy_cmds)
+                    let is_l = active_palette(ns).is_light
+                    wins.push(WinSlot { id: wid, st: move ns, fonts_checked: false, last_is_light: is_l })
+                    active_win_id = wid
+                }
+            }
+
+            // Cross-window tab merge & merge-all-windows
+            for i in 0u64..wins.len() {
+                if wins[i].st.pending_merge_tab is .Some(tab) {
+                    let merged = tab.clone()
+                    let target_title = wins[i].st.pending_merge_target_title.clone()
+                    wins[i].st.pending_merge_tab = .None
+                    wins[i].st.pending_merge_target_title = ""
+                    let target_idx: Option<u64> = .None
+                    if !target_title.is_empty() {
+                        for k in 0u64..wins.len() {
+                            if k != i && !wins[k].st.pending_close_window && wins[k].st.window_title == target_title {
+                                target_idx = .Some(k)
+                                break
+                            }
+                        }
+                    }
+                    if target_idx is .None {
+                        for k in 0u64..wins.len() {
+                            if k != i && !wins[k].st.pending_close_window {
+                                target_idx = .Some(k)
+                                break
+                            }
+                        }
+                    }
+                    if target_idx is .Some(ti) {
+                        merged.id = wins[ti].st.next_tab_id
+                        wins[ti].st.next_tab_id += 1u64
+                        wins[ti].st.tabs.push(move merged)
+                        wins[ti].st.active_tab = wins[ti].st.tabs.len() - 1u64
+                        wins[ti].st.nav_gen += 1u64
+                        wins[ti].st.scroll_reset_main = true
+                        let dummy_cmds = ui.Cmds.new<Msg>()
+                        reload_current(mut wins[ti].st, mut dummy_cmds)
+                        active_win_id = wins[ti].id
+                        r.invalidate(wins[ti].id)
+                    }
+                }
+                if wins[i].st.pending_merge_all_windows {
+                    wins[i].st.pending_merge_all_windows = false
+                    let merged_any = false
+                    for j in 0u64..wins.len() {
+                        if j != i && !wins[j].st.pending_close_window {
+                            let n_tabs = wins[j].st.tabs.len()
+                            for ti in 0u64..n_tabs {
+                                let moved_tab = wins[j].st.tabs[ti].clone()
+                                moved_tab.id = wins[i].st.next_tab_id
+                                wins[i].st.next_tab_id += 1u64
+                                wins[i].st.tabs.push(move moved_tab)
+                                merged_any = true
+                            }
+                            wins[j].st.pending_close_window = true
+                        }
+                    }
+                    if merged_any {
+                        active_win_id = wins[i].id
+                        r.invalidate(wins[i].id)
+                    }
+                }
+            }
+
+            let has_close = false
+            for i in 0u64..wins.len() {
+                if wins[i].st.pending_close_window {
+                    has_close = true
+                    break
+                }
+            }
+            if has_close && wins.len() > 1u64 {
+                let remaining = wins.len()
+                let kept: Vec<WinSlot> = []
+                for w in move wins {
+                    if w.st.pending_close_window && remaining > 1u64 {
+                        remaining -= 1u64
+                        continue
+                    }
+                    kept.push(move w)
+                }
+                wins = move kept
+                if find_win_idx(wins.view_of(), active_win_id) is .None && !wins.is_empty() {
+                    active_win_id = wins[0u64].id
+                }
+            }
+
+            // 2. Declare all live windows & reconcile with the window host
+            r.sh.clear()
+            let other_count = if wins.len() > 0u64 { wins.len() - 1u64 } else { 0u64 }
+            let base_titles: Vec<str> = []
+            for i in 0u64..wins.len() {
+                let wid = wins[i].id
+                let tab_title = active_tab(wins[i].st).title
+                let base = if tab_title.is_empty() || tab_title == "Home" {
+                    if wid == 1u64 { "Vein" } else { "Vein ($wid)" }
+                } else {
+                    "Vein — $tab_title"
+                }
+                base_titles.push(base)
+            }
+            for i in 0u64..wins.len() {
+                let wid = wins[i].id
+                let bt = base_titles[i].clone()
+                let dup = false
+                for j in 0u64..base_titles.len() {
+                    if j != i && base_titles[j] == bt {
+                        dup = true
+                        break
+                    }
+                }
+                let win_title = if dup { "$bt (#$wid)" } else { bt }
+                wins[i].st.window_title = win_title.clone()
+                wins[i].st.other_window_count = other_count
+                r.sh.window(wid, win_title, 1380.0, 880.0)
+            }
+            r.reconcile_windows()
+            if !opened {
+                if !r.is_open(1u64) { clean = true; return 2u8 }
+                opened = true
+                vein.core.MacBridge.activate_app()
+            }
+
+            // 3. Per-window one-time Geist probe, foreground activation, Vault shake/auto-lock,
+            //    video playback tick, new-item highlight expiry, and async thumb wake
+            let tick_ns = std.sys.Clock.wall().ns
+            for i in 0u64..wins.len() {
+                let wid = wins[i].id
+                if !wins[i].fonts_checked {
+                    if r.find_slot(wid) is .Some(slot) {
+                        if r.take_slot(slot) is .Some(lw) {
+                            defer r.restore_slot(slot, move lw)
+                            wins[i].st.has_geist = lw.sh.font(FACE_UI_REG, "Geist", 0u8)
+                            if wins[i].st.has_geist {
+                                let _ = lw.sh.font(FACE_UI_MED, "Geist", 1u8)
+                                let _ = lw.sh.font(FACE_UI_SEMI, "Geist", 2u8)
+                                let _ = lw.sh.font(FACE_UI_BOLD, "Geist", 3u8)
+                            }
+                            wins[i].st.has_geist_mono = lw.sh.font(FACE_CODE_REG, "Geist Mono", 0u8)
+                            if wins[i].st.has_geist_mono {
+                                let _ = lw.sh.font(FACE_CODE_MED, "Geist Mono", 1u8)
+                            }
+                            let _ = lw.sh.set_theme(if wins[i].last_is_light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark })
+                            lw.session.scene.invalidate()
+                            wins[i].fonts_checked = true
+                            if wid == 1u64 {
+                                vein.core.MacBridge.activate_app()
+                            }
+                        }
+                    }
+                }
+
+                // Foreground activation after permission checks or explicit request
+                if wins[i].st.pending_activate_app {
+                    wins[i].st.pending_activate_app = false
+                    vein.core.MacBridge.activate_app()
+                }
+
+                // Vault password shake decay
+                if wins[i].st.vault_shake_frames > 0u64 {
+                    wins[i].st.vault_shake_frames -= 1u64
+                    r.invalidate(wid)
+                }
+
+                // Universal Preview live video playback tick
+                if wins[i].st.modal == ModalKind.UniversalPreview && wins[i].st.preview_video_playing {
+                    wins[i].st.now_ns = tick_ns
+                    r.invalidate(wid)
+                }
+
+                // New-item highlight pulse expiry
+                if !wins[i].st.highlighted_new_path.is_empty() && wins[i].st.highlighted_new_until_ns > 0i64 && tick_ns >= wins[i].st.highlighted_new_until_ns {
+                    wins[i].st.highlighted_new_path = ""
+                    wins[i].st.highlighted_new_until_ns = 0i64
+                    r.invalidate(wid)
+                }
+
+                // Per-vault re-authentication expiry
+                if !wins[i].st.vault_keys.is_empty() {
+                    let expired_vaults: Vec<str> = []
+                    let vkeys = wins[i].st.vault_keys.keys_view()
+                    for vp in vkeys {
+                        let secs = wins[i].st.vault_reauth_secs.get(vp) ?? 0u64
+                        let unlocked_at = wins[i].st.vault_unlocked_at_ns.get(vp) ?? 0i64
+                        if secs > 0u64 && secs < 900000000u64 && unlocked_at > 0i64 {
+                            if tick_ns - unlocked_at > secs.to_i64() * 1000000000i64 {
+                                expired_vaults.push(vp.clone())
+                            }
+                        }
+                    }
+                    for vp in expired_vaults {
+                        send_win_msg(mut r, mut wins[i].st, wid, Msg.LockVault { path: vp.clone() })
+                    }
+                }
+
+                // Keep draining async GCD thumbnails while requests are in flight
+                if !wins[i].st.thumb_requested.is_empty() {
+                    r.invalidate(wid)
+                }
+            }
+
+            // 4. Poll live cursor position, AppKit right-click, and AppKit middle-click on active window
+            let target_wi_opt: Option<u64> = match find_win_idx(wins.view_of(), active_win_id) {
+                .Some(wi) => .Some(wi)
+                .None => if !wins.is_empty() { .Some(0u64) } else { .None }
+            }
+            if target_wi_opt is .Some(twi) {
+                let twid = wins[twi].id
+
+                if vein.core.MacBridge.cursor_pos() is .Some(cp) {
+                    wins[twi].st.cursor_x = cp.x
+                    wins[twi].st.cursor_y = cp.y
+                    if !wins[twi].st.hover_tip.is_empty() {
+                        let dx = (wins[twi].st.hover_tip_x - cp.x).abs()
+                        let dy = (wins[twi].st.hover_tip_y - cp.y).abs()
+                        if dx > 1.5 || dy > 1.5 {
+                            wins[twi].st.hover_tip_x = cp.x
+                            wins[twi].st.hover_tip_y = cp.y
+                            r.invalidate(twid)
+                        }
+                    }
+                }
+
+                if vein.core.MacBridge.poll_right_click() is .Some(rc) {
+                    if wins[twi].st.modal == ModalKind.None {
+                        if r.find_slot(twid) is .Some(slot) {
+                            let rc_msg: Option<Msg> = if r.take_slot(slot) is .Some(lw) {
+                                defer r.restore_slot(slot, move lw)
+                                .Some(resolve_right_click(wins[twi].st, lw.session.scene, rc.x, rc.y, rc.shift_held))
+                            } else {
+                                .None
+                            }
+                            if rc_msg is .Some(m) {
+                                send_win_msg(mut r, mut wins[twi].st, twid, move m)
+                            }
+                        }
+                    }
+                }
+
+                if vein.core.MacBridge.poll_middle_click() is .Some(mc) {
+                    if r.find_slot(twid) is .Some(slot) {
+                        let mc_msg: Option<Msg> = if r.take_slot(slot) is .Some(lw) {
+                            defer r.restore_slot(slot, move lw)
+                            resolve_middle_click(wins[twi].st, lw.session.scene, mc.x, mc.y)
+                        } else {
+                            .None
+                        }
+                        if mc_msg is .Some(m) {
+                            send_win_msg(mut r, mut wins[twi].st, twid, move m)
+                        }
+                    }
+                }
+            }
+
+            // 5. Pump Runner turn events & draws across all live windows
+            let pump = r.begin_pre_shell()
+            loop {
+                match move pump {
+                    .Done => {
+                        if r.is_post_route() { break }
+                        if r.check_quit_after_step() { clean = true; return 0u8 }
+                        let qp = r.maybe_queue_quit()
+                        if !(qp is .Done) {
+                            pump = move qp
+                            continue
+                        }
+                        r.reconcile_wakes()
+                        r.begin_post_route()
+                        pump = r.poll_and_begin_route()
+                    }
+                    .Draw { slot } => {
+                        let wid = r.slot_id(slot)
+                        let leased = r.take_slot(slot)
+                        if move leased is .Some(lw) {
+                            defer r.restore_slot(slot, move lw)
+                            if find_win_idx(wins.view_of(), wid) is .Some(wi) {
+                                // Sync theme appearance if user switched Light/Dark
+                                let want_light = active_palette(wins[wi].st).is_light
+                                if want_light != wins[wi].last_is_light {
+                                    wins[wi].last_is_light = want_light
+                                    let _ = lw.sh.set_theme(if want_light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark })
+                                }
+                                // Execute pending real Ephemera scroll resets, strict clamping, & immediate invalidation
+                                sync_scene_scroll(mut wins[wi].st, mut lw.session.scene)
+                                // Drain async GCD thumbnails (up to 6/frame) & dispatch non-blocking requests
+                                if pump_thumbnails(mut wins[wi].st, lw.session.scene, mut lw.sh) {
+                                    lw.session.scene.invalidate()
+                                }
+                                draw_app(wins[wi].st, mut lw.session.scene.draft)
+                            }
+                        }
+                        pump = r.after_draw()
+                    }
+                    .On { slot, msg } => {
+                        let sink = r.begin_on_any(slot)
+                        let target_wi: Option<u64> = match slot {
+                            .Some(sl) => {
+                                let wid = r.slot_id(sl)
+                                active_win_id = wid
+                                find_win_idx(wins.view_of(), wid)
+                            }
+                            .None => find_win_idx(wins.view_of(), active_win_id)
+                        }
+                        if target_wi is .Some(wi) {
+                            wins[wi].st.now_ns = std.sys.Clock.wall().ns
+                            update_state(mut wins[wi].st, move msg, mut sink)
+                        }
+                        pump = r.end_on_any(slot, move sink)
+                    }
+                    .ShellChange { .. } => {
+                        pump = .Done
+                    }
+                }
+            }
+            clean = true
+        }
+        0u8
+    }
+}

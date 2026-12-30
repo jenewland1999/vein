@@ -1,0 +1,1056 @@
+namespace vein.core
+
+@derive(Eq, Show, Copy, std.Json)
+pub enum BulkCaseMode {
+    Keep
+    Lower
+    Upper
+    Kebab
+}
+
+@derive(Eq, Show, std.Json)
+pub struct BulkRenameSpec {
+    find: str = ""
+    replace: str = ""
+    prefix: str = ""
+    suffix: str = ""
+    case_mode: BulkCaseMode = BulkCaseMode.Keep
+    number_start: Option<u64> = .None
+    number_pad: u64 = 2u64
+}
+
+@derive(Eq, Show, std.Json)
+pub struct RenameStep {
+    src_path: str
+    dst_path: str
+    src_name: str
+    dst_name: str
+    conflict: bool = false
+}
+
+@derive(Eq, Show, std.Json)
+pub struct BulkRenamePlan {
+    steps: Vec<RenameStep>
+    has_conflicts: bool
+    changed_count: u64
+}
+
+@derive(Eq, Show, std.Json)
+pub struct OpPair {
+    src: str
+    dst: str
+}
+
+@derive(Eq, Show, std.Json)
+pub enum JournalOp {
+    CreateDir { path: str }
+    CreateFile { path: str }
+    CreateFolderWithItems { folder_path: str, pairs: Vec<OpPair> }
+    RenameBatch { pairs: Vec<OpPair> }
+    MoveBatch { pairs: Vec<OpPair> }
+    CopyBatch { created_paths: Vec<str> }
+    TrashBatch { items: Vec<TrashResult> }
+}
+
+@derive(Eq, Show, std.Json)
+pub struct JournalEntry {
+    id: u64
+    label: str
+    op: JournalOp
+}
+
+pub struct UndoJournal {
+    undo_stack: Vec<JournalEntry>
+    redo_stack: Vec<JournalEntry>
+    next_id: u64 = 1u64
+}
+
+pub fn UndoJournal.new() -> UndoJournal {
+    UndoJournal { undo_stack: [], redo_stack: [], next_id: 1u64 }
+}
+
+pub fn UndoJournal.can_undo(j: UndoJournal) -> bool {
+    !j.undo_stack.is_empty()
+}
+
+pub fn UndoJournal.can_redo(j: UndoJournal) -> bool {
+    !j.redo_stack.is_empty()
+}
+
+pub fn UndoJournal.last_label(j: UndoJournal) -> Option<str> {
+    if j.undo_stack.is_empty() { return .None }
+    .Some(j.undo_stack[j.undo_stack.len() - 1u64].label.clone())
+}
+
+pub fn UndoJournal.record(mut j: UndoJournal, label: str, move op: JournalOp) -> u64 {
+    let id = j.next_id
+    j.next_id += 1u64
+    j.undo_stack.push(JournalEntry { id, label: label.clone(), op: move op })
+    j.redo_stack.clear()
+    id
+}
+
+priv fn is_kind_token(s: str) -> bool {
+    s == "d" || s == "f" || s == "l" || s == "o"
+}
+
+priv fn is_rwx_token(s: str) -> bool {
+    let t = s.trim()
+    if t.len() < 9u64 || t.len() > 11u64 { return false }
+    let c0 = t.byte(0u64)
+    c0 == 100u8 || c0 == 45u8 || c0 == 108u8 || c0 == 99u8 || c0 == 98u8 || c0 == 112u8 || c0 == 115u8 || c0 == 114u8
+}
+
+priv fn parse_stat_entry(norm_path: str, raw: str, is_cut: bool) -> Option<Entry> needs { MacBridge } {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() { return .None }
+    let lines = trimmed.split("\n")
+    if lines.is_empty() { return .None }
+    let ln = lines[0].trim()
+    if ln.is_empty() { return .None }
+    let parts = ln.split("\t")
+
+    // Supports both 10/11-col `name\tkind\tsize\t...` and 9/10-col `kind\tsize\t...`
+    let has_name_col = if parts.len() >= 10u64 && is_kind_token(parts[1]) && is_rwx_token(parts[8]) {
+        true
+    } else if parts.len() >= 9u64 && is_kind_token(parts[0]) && is_rwx_token(parts[7]) {
+        false
+    } else if parts.len() >= 10u64 && is_kind_token(parts[1]) {
+        true
+    } else if parts.len() >= 9u64 && is_kind_token(parts[0]) {
+        false
+    } else {
+        return .None
+    }
+
+    let off: u64 = if has_name_col { 1u64 } else { 0u64 }
+    let raw_name = if has_name_col { parts[0].trim() } else { "" }
+    let name = if norm_path == "/" {
+        "/"
+    } else if !raw_name.is_empty() {
+        raw_name
+    } else {
+        leaf_name(norm_path)
+    }
+    let kind = parts[off]
+    let is_dir = kind == "d"
+    let is_symlink = kind == "l"
+    let size = parse_i64(parts[off + 1u64]).to_u64()
+    let modified_ns = parse_i64(parts[off + 2u64])
+    let raw_cr = parse_i64(parts[off + 3u64])
+    let created_ns = if raw_cr > 0i64 { raw_cr } else { modified_ns }
+    let last_opened_ns = parse_i64(parts[off + 4u64])
+    let raw_owner = parts[off + 5u64].trim()
+    let owner = if raw_owner.is_empty() { MacBridge.current_username() } else { raw_owner }
+    let permissions_octal = parts[off + 6u64].trim()
+    let permissions = parts[off + 7u64].trim()
+    let hidden = parts[off + 8u64].trim() == "1"
+    let xattr_idx = off + 9u64
+    let app = if parts.len() > xattr_idx && !parts[xattr_idx].trim().is_empty() {
+        parse_appearance_xattr(parts[xattr_idx])
+    } else if is_dir {
+        parse_appearance_xattr(MacBridge.get_xattr(norm_path, "com.vein.appearance"))
+    } else {
+        FolderAppearance {}
+    }
+    let disp_ext = if is_dir { "" } else { extract_ext(vault_display_name(name)) }
+    let category = classify_ext(is_dir, disp_ext)
+    .Some(Entry {
+        name
+        path: norm_path.clone()
+        is_dir
+        is_symlink
+        hidden
+        size
+        modified_ns
+        created_ns
+        last_opened_ns
+        owner
+        permissions
+        permissions_octal
+        folder_color: app.color
+        folder_icon: app.symbol
+        folder_desc: app.description
+        ext: disp_ext
+        category
+        git_state: GitFileState.Clean
+        is_cut
+    })
+}
+
+/// Inspects a single path (such as the active current directory when no child row is selected),
+/// returning full POSIX Owner, Permissions, Created, Modified, and Last Opened metadata via
+/// `MacBridge.stat_path` with a clean `std.sys.Fs.lstat` fallback for `MemFs` unit tests.
+pub fn stat_entry(path: str) -> Option<Entry> needs { std.sys.Fs, MacBridge } {
+    if path.is_empty() || path.starts_with("vein://") { return .None }
+    let norm = std.path.normalize(path)
+    if MacBridge.stat_path(norm) is .Some(raw) {
+        if parse_stat_entry(norm, raw, false) is .Some(e) {
+            return .Some(e)
+        }
+    }
+    let st = try {
+        std.sys.Fs.lstat(norm)?
+    } catch {
+        std.sys.IoError { .. } => return .None
+    }
+    let name = if norm == "/" { "/" } else { leaf_name(norm) }
+    let is_dir = st.kind == std.sys.FileKind.Dir
+    let is_symlink = st.kind == std.sys.FileKind.Symlink
+    let hidden = name.starts_with(".") && name != "." && name != "/"
+    let modified_ns = st.modified.ns
+    let bt = MacBridge.file_birthtime_ns(norm)
+    let created_ns = if bt > 0i64 { bt } else { modified_ns }
+    let owner = MacBridge.current_username()
+    let permissions = if is_dir { "drwxr-xr-x" } else { "-rw-r--r--" }
+    let permissions_octal = if is_dir { "755" } else { "644" }
+    let app = if is_dir {
+        parse_appearance_xattr(MacBridge.get_xattr(norm, "com.vein.appearance"))
+    } else {
+        FolderAppearance {}
+    }
+    let ext = if is_dir { "" } else { extract_ext(vault_display_name(name)) }
+    let category = classify_ext(is_dir, ext)
+    .Some(Entry {
+        name
+        path: norm
+        is_dir
+        is_symlink
+        hidden
+        size: st.len
+        modified_ns
+        created_ns
+        last_opened_ns: modified_ns
+        owner
+        permissions
+        permissions_octal
+        folder_color: app.color
+        folder_icon: app.symbol
+        folder_desc: app.description
+        ext
+        category
+        git_state: GitFileState.Clean
+        is_cut: false
+    })
+}
+
+/// Filters out hidden Encrypted Vault directories (`manifest.hidden == true`) from normal
+/// directory listings when `!show_hidden_vaults`.
+pub fn filter_hidden_vault_entries(
+    entries: [Entry],
+    show_hidden_vaults: bool
+) -> Vec<Entry> needs { std.sys.Fs } {
+    let out = Vec.with_capacity<Entry>(entries.len())
+    for e in entries {
+        if !show_hidden_vaults && e.is_dir && is_vault_dir(e.path) {
+            let hid = try { read_vault_manifest(e.path)?.hidden } catch { _ => false }
+            if hid { continue }
+        }
+        out.push(e.clone())
+    }
+    out
+}
+
+/// Single-pass high-speed directory listing using macOS `getattrlistbulk()` via `MacBridge`
+/// (~100× faster than per-file `lstat` + `birthtime`). Automatically falls back to `list_dir`
+/// on `MemFs` / test harnesses.
+pub fn list_dir_fast(
+    dir_path: str,
+    prefs: ViewPrefs,
+    cut_paths: [str]
+) -> Vec<Entry> needs { std.sys.Fs, MacBridge } fails { VeinError } {
+    let norm = std.path.normalize(dir_path)
+    let .Some(raw) = MacBridge.list_dir_fast(norm, prefs.show_hidden) else {
+        let fallback = list_dir(norm, prefs, cut_paths)?
+        let fallback_owner = MacBridge.current_username()
+        for i in 0u64..fallback.len() {
+            if MacBridge.stat_path(fallback[i].path) is .Some(sraw) {
+                if parse_stat_entry(fallback[i].path, sraw, fallback[i].is_cut) is .Some(se) {
+                    fallback[i] = se
+                    continue
+                }
+            }
+            if fallback[i].owner.is_empty() {
+                fallback[i].owner = fallback_owner.clone()
+            }
+            if fallback[i].created_ns <= 0i64 {
+                let bt = MacBridge.file_birthtime_ns(fallback[i].path)
+                fallback[i].created_ns = if bt > 0i64 { bt } else { fallback[i].modified_ns }
+            }
+            if fallback[i].permissions.is_empty() {
+                fallback[i].permissions = if fallback[i].is_dir { "drwxr-xr-x" } else { "-rw-r--r--" }
+            }
+            if fallback[i].permissions_octal.is_empty() {
+                fallback[i].permissions_octal = if fallback[i].is_dir { "755" } else { "644" }
+            }
+        }
+        return fallback
+    }
+    let entries: Vec<Entry> = []
+    let fallback_user = ""
+    if !raw.is_empty() {
+        let lines = raw.split("\n")
+        for ln in lines {
+            if ln.is_empty() { continue }
+            let parts = ln.split("\t")
+            if parts.len() < 10u64 { continue }
+            let name = parts[0].clone()
+            let kind = parts[1]
+            let is_dir = kind == "d"
+            let is_symlink = kind == "l"
+            let size = parse_i64(parts[2]).to_u64()
+            let modified_ns = parse_i64(parts[3])
+            let raw_cr = parse_i64(parts[4])
+            let created_ns = if raw_cr > 0i64 { raw_cr } else { modified_ns }
+            let last_opened_ns = parse_i64(parts[5])
+            let raw_owner = parts[6].trim()
+            let owner = if raw_owner.is_empty() {
+                if fallback_user.is_empty() { fallback_user = MacBridge.current_username() }
+                fallback_user.clone()
+            } else {
+                raw_owner
+            }
+            let permissions_octal = parts[7].clone()
+            let permissions = parts[8].clone()
+            let hidden = parts[9] == "1"
+            let app = if parts.len() >= 11u64 && !parts[10].is_empty() {
+                parse_appearance_xattr(parts[10])
+            } else {
+                FolderAppearance {}
+            }
+            let full = std.path.join(norm, name)
+            let disp_ext = if is_dir { "" } else { extract_ext(vault_display_name(name)) }
+            let category = classify_ext(is_dir, disp_ext)
+            let is_cut = contains_path(cut_paths, full)
+            entries.push(Entry {
+                name: move name
+                path: move full
+                is_dir
+                is_symlink
+                hidden
+                size
+                modified_ns
+                created_ns
+                last_opened_ns
+                owner: move owner
+                permissions: move permissions
+                permissions_octal: move permissions_octal
+                folder_color: app.color
+                folder_icon: app.symbol
+                folder_desc: app.description
+                ext: move disp_ext
+                category
+                git_state: GitFileState.Clean
+                is_cut
+            })
+        }
+    }
+    sort_entries(mut entries, prefs.sort_by, prefs.sort_dir, prefs.folders_first)
+    entries
+}
+
+pub fn list_dir(
+    dir_path: str,
+    prefs: ViewPrefs,
+    cut_paths: [str]
+) -> Vec<Entry> needs { std.sys.Fs } fails { VeinError } {
+    let norm = std.path.normalize(dir_path)
+    let raw = try {
+        std.sys.Fs.list(norm)?
+    } catch {
+        std.sys.IoError { kind, path: ep } => fail from_io_error(std.sys.IoError { kind, path: ep })
+    }
+
+    let entries = Vec.with_capacity<Entry>(raw.len())
+    for item in raw {
+        let is_hidden = item.hidden || item.name.starts_with(".")
+        if is_hidden && !prefs.show_hidden { continue }
+        let full = std.path.join(norm, item.name)
+        let st_opt = try {
+            Option<std.sys.Stat>.Some(std.sys.Fs.lstat(full)?)
+        } catch {
+            std.sys.IoError { .. } => Option<std.sys.Stat>.None
+        }
+        let is_dir = match item.kind {
+            std.sys.FileKind.Dir => true
+            _ => match st_opt {
+                .Some(st) => st.kind == std.sys.FileKind.Dir
+                .None => false
+            }
+        }
+        let is_symlink = item.kind == std.sys.FileKind.Symlink
+        let size = match st_opt {
+            .Some(st) => st.len
+            .None => 0u64
+        }
+        let modified_ns = match st_opt {
+            .Some(st) => st.modified.ns
+            .None => 0i64
+        }
+        let ext = if is_dir { "" } else { extract_ext(item.name) }
+        let category = classify_ext(is_dir, ext)
+        let is_cut = contains_path(cut_paths, full)
+        entries.push(Entry {
+            name: item.name.clone()
+            path: move full
+            is_dir
+            is_symlink
+            hidden: is_hidden
+            size
+            modified_ns
+            ext: move ext
+            category
+            git_state: GitFileState.Clean
+            is_cut
+        })
+    }
+
+    sort_entries(mut entries, prefs.sort_by, prefs.sort_dir, prefs.folders_first)
+    entries
+}
+
+priv fn contains_path(paths: [str], target: str) -> bool {
+    for p in paths {
+        if p == target { return true }
+    }
+    false
+}
+
+priv fn cmp_str_ci(a: str, b: str) -> Ordering {
+    let la = ascii_lower(a)
+    let lb = ascii_lower(b)
+    if la < lb { return Ordering.Less }
+    if la > lb { return Ordering.Greater }
+    if a < b { return Ordering.Less }
+    if a > b { return Ordering.Greater }
+    Ordering.Equal
+}
+
+priv fn cmp_u64(a: u64, b: u64) -> Ordering {
+    if a < b { return Ordering.Less }
+    if a > b { return Ordering.Greater }
+    Ordering.Equal
+}
+
+priv fn cmp_i64(a: i64, b: i64) -> Ordering {
+    if a < b { return Ordering.Less }
+    if a > b { return Ordering.Greater }
+    Ordering.Equal
+}
+
+priv fn flip_ord(o: Ordering, dir: SortDir) -> Ordering {
+    match dir {
+        SortDir.Asc => o
+        SortDir.Desc => match o {
+            Ordering.Less => Ordering.Greater
+            Ordering.Greater => Ordering.Less
+            Ordering.Equal => Ordering.Equal
+        }
+    }
+}
+
+pub fn populate_created_dates(mut entries: Vec<Entry>) needs { MacBridge } {
+    for i in 0u64..entries.len() {
+        let bt = MacBridge.file_birthtime_ns(entries[i].path)
+        entries[i].created_ns = if bt > 0i64 { bt } else { entries[i].modified_ns }
+    }
+}
+
+pub fn sort_entries(mut entries: Vec<Entry>, by: SortBy, dir: SortDir, folders_first: bool) {
+    entries.sort_by { a, b =>
+        if folders_first && a.is_dir != b.is_dir {
+            if a.is_dir { return Ordering.Less }
+            return Ordering.Greater
+        }
+        let primary = match by {
+            SortBy.Name => cmp_str_ci(a.name, b.name)
+            SortBy.Modified => cmp_i64(a.modified_ns, b.modified_ns)
+            SortBy.Created => cmp_i64(a.created_ns, b.created_ns)
+            SortBy.Size => cmp_u64(a.size, b.size)
+            SortBy.Kind => cmp_str_ci(category_label(a.category), category_label(b.category))
+        }
+        let ordered = flip_ord(primary, dir)
+        if ordered != Ordering.Equal {
+            ordered
+        } else {
+            cmp_str_ci(a.name, b.name)
+        }
+    }
+}
+
+pub fn make_unique_path(base_path: str) -> str needs { std.sys.Fs } fails { VeinError } {
+    let exists0 = try { std.sys.Fs.exists(base_path)? } catch { std.sys.IoError { kind, path: ep } => fail from_io_error(std.sys.IoError { kind, path: ep }) }
+    if !exists0 { return base_path.clone() }
+
+    let dir = parent_dir(base_path) ?? "/"
+    let name = leaf_name(base_path)
+    let ext = extract_ext(name)
+    let stem = if ext.is_empty() {
+        name.clone()
+    } else {
+        let cut = name.len() - ext.len() - 1u64
+        let v: view str = name[0u64..cut]
+        v.to_owned()
+    }
+
+    loop (n: u64 = 2u64) {
+        if n > 9999u64 {
+            fail VeinError.AlreadyExists { path: base_path.clone() }
+        }
+        let cand_name = if ext.is_empty() {
+            "$stem ($n)"
+        } else {
+            "$stem ($n).$ext"
+        }
+        let cand = std.path.join(dir, cand_name)
+        let taken = try { std.sys.Fs.exists(cand)? } catch { std.sys.IoError { kind, path: ep } => fail from_io_error(std.sys.IoError { kind, path: ep }) }
+        if !taken { break cand }
+        continue(n + 1u64)
+    }
+}
+
+pub fn create_folder(
+    parent_path: str,
+    name: str,
+    mut journal: UndoJournal
+) -> str needs { std.sys.Fs } fails { VeinError } {
+    let trimmed = name.trim()
+    if trimmed.is_empty() || trimmed.contains("/") || trimmed == "." || trimmed == ".." {
+        fail VeinError.InvalidInput { detail: "Invalid folder name: $name" }
+    }
+    let full = std.path.join(std.path.normalize(parent_path), trimmed)
+    let exists = try { std.sys.Fs.exists(full)? } catch { std.sys.IoError { kind, path: ep } => fail from_io_error(std.sys.IoError { kind, path: ep }) }
+    if exists {
+        fail VeinError.AlreadyExists { path: full }
+    }
+    try {
+        std.sys.Fs.create_dir(full)?
+    } catch {
+        std.sys.IoError { kind, path: ep } => fail from_io_error(std.sys.IoError { kind, path: ep })
+    }
+    let _ = journal.record("New folder '$trimmed'", JournalOp.CreateDir { path: full.clone() })
+    full
+}
+
+pub fn create_file(
+    parent_path: str,
+    name: str,
+    mut journal: UndoJournal
+) -> str needs { std.sys.Fs } fails { VeinError } {
+    let trimmed = name.trim()
+    if trimmed.is_empty() || trimmed.contains("/") || trimmed == "." || trimmed == ".." {
+        fail VeinError.InvalidInput { detail: "Invalid file name: $name" }
+    }
+    let full = std.path.join(std.path.normalize(parent_path), trimmed)
+    let exists = try { std.sys.Fs.exists(full)? } catch { std.sys.IoError { kind, path: ep } => fail from_io_error(std.sys.IoError { kind, path: ep }) }
+    if exists {
+        fail VeinError.AlreadyExists { path: full }
+    }
+    try {
+        std.sys.Fs.write_atomic(full, std.bytes.of_str(""))?
+    } catch {
+        std.sys.IoError { kind, path: ep } => fail from_io_error(std.sys.IoError { kind, path: ep })
+    }
+    let _ = journal.record("New file '$trimmed'", JournalOp.CreateFile { path: full.clone() })
+    full
+}
+
+/// Atomically creates a new subfolder inside `parent_path` and moves `sources` into it as a single undoable op.
+pub fn new_folder_with_selection(
+    parent_path: str,
+    folder_name: str,
+    sources: [str],
+    mut journal: UndoJournal
+) -> str needs { std.sys.Fs } fails { VeinError } {
+    let trimmed = folder_name.trim()
+    if trimmed.is_empty() || trimmed.contains("/") || trimmed == "." || trimmed == ".." {
+        fail VeinError.InvalidInput { detail: "Invalid folder name: $folder_name" }
+    }
+    let base_dir = std.path.join(std.path.normalize(parent_path), trimmed)
+    let folder = make_unique_path(base_dir)?
+    try {
+        std.sys.Fs.create_dir(folder)?
+    } catch {
+        std.sys.IoError { kind, path: ep } => fail from_io_error(std.sys.IoError { kind, path: ep })
+    }
+    let pairs: Vec<OpPair> = []
+    for raw_src in sources {
+        let src = std.path.normalize(raw_src)
+        if src == folder { continue }
+        let name = leaf_name(src)
+        let dst = make_unique_path(std.path.join(folder, name))?
+        try {
+            std.sys.Fs.rename(src, dst)?
+        } catch {
+            std.sys.IoError { kind, path: ep } => fail from_io_error(std.sys.IoError { kind, path: ep })
+        }
+        pairs.push(OpPair { src, dst })
+    }
+    let count = pairs.len()
+    let fname = leaf_name(folder)
+    let _ = journal.record("New folder '$fname' with $count item(s)", JournalOp.CreateFolderWithItems { folder_path: folder.clone(), pairs: move pairs })
+    folder
+}
+
+/// Compresses one or more items inside `dest_dir` into a `.zip`, `.tar.gz`, or `.tar.xz` archive.
+pub fn create_archive(
+    sources: [str],
+    dest_dir: str,
+    format: str,
+    archive_stem: str
+) -> str needs { std.sys.Fs, std.sys.Process } fails { VeinError } {
+    if sources.is_empty() {
+        fail VeinError.InvalidInput { detail: "No items selected to archive" }
+    }
+    let norm_dir = std.path.normalize(dest_dir)
+    let fmt = ascii_lower(format.trim())
+    let clean_stem = if archive_stem.trim().is_empty() { "Archive" } else { archive_stem.trim() }
+    let ext = if fmt == "tar.gz" || fmt == "tgz" {
+        "tar.gz"
+    } else if fmt == "tar.xz" {
+        "tar.xz"
+    } else {
+        "zip"
+    }
+    let dst = make_unique_path(std.path.join(norm_dir, "$clean_stem.$ext"))?
+
+    let rel_names: Vec<str> = []
+    for raw in sources {
+        let nm = leaf_name(std.path.normalize(raw))
+        if !nm.is_empty() { rel_names.push(nm) }
+    }
+    if rel_names.is_empty() {
+        fail VeinError.InvalidInput { detail: "No valid items to archive" }
+    }
+
+    if ext == "zip" {
+        let cmd = std.sys.command("/usr/bin/zip")
+        std.sys.in_dir(mut cmd, norm_dir)
+        std.sys.arg(mut cmd, "-r")
+        std.sys.arg(mut cmd, "-q")
+        std.sys.arg(mut cmd, dst)
+        for nm in rel_names { std.sys.arg(mut cmd, nm) }
+        std.sys.timeout(mut cmd, 60000000000u64)
+        try {
+            let _ = std.sys.Process.run(cmd)?
+        } catch {
+            std.sys.IoError { .. } => fail VeinError.Io { detail: "Failed to run /usr/bin/zip" }
+            std.sys.Nonzero { output } => {
+                let err = output.stderr.trim()
+                fail VeinError.Io { detail: if err.is_empty() { "ZIP compression failed" } else { err } }
+            }
+        }
+    } else {
+        let flag = if ext == "tar.xz" { "-cJf" } else { "-czf" }
+        let cmd = std.sys.command("/usr/bin/tar")
+        std.sys.in_dir(mut cmd, norm_dir)
+        std.sys.arg(mut cmd, flag)
+        std.sys.arg(mut cmd, dst)
+        for nm in rel_names { std.sys.arg(mut cmd, nm) }
+        std.sys.timeout(mut cmd, 60000000000u64)
+        try {
+            let _ = std.sys.Process.run(cmd)?
+        } catch {
+            std.sys.IoError { .. } => fail VeinError.Io { detail: "Failed to run /usr/bin/tar" }
+            std.sys.Nonzero { output } => {
+                let err = output.stderr.trim()
+                fail VeinError.Io { detail: if err.is_empty() { "Archive creation failed" } else { err } }
+            }
+        }
+    }
+    dst
+}
+
+pub fn rename_item(
+    src_path: str,
+    new_name: str,
+    mut journal: UndoJournal
+) -> str needs { std.sys.Fs } fails { VeinError } {
+    let trimmed = new_name.trim()
+    if trimmed.is_empty() || trimmed.contains("/") || trimmed == "." || trimmed == ".." {
+        fail VeinError.InvalidInput { detail: "Invalid name: $new_name" }
+    }
+    let src = std.path.normalize(src_path)
+    let dir = parent_dir(src) ?? "/"
+    let dst = std.path.join(dir, trimmed)
+    if src == dst { return dst }
+
+    let exists = try { std.sys.Fs.exists(dst)? } catch { std.sys.IoError { kind, path: ep } => fail from_io_error(std.sys.IoError { kind, path: ep }) }
+    if exists {
+        fail VeinError.AlreadyExists { path: dst }
+    }
+    try {
+        std.sys.Fs.rename(src, dst)?
+    } catch {
+        std.sys.IoError { kind, path: ep } => fail from_io_error(std.sys.IoError { kind, path: ep })
+    }
+    let old_name = leaf_name(src)
+    let pairs: Vec<OpPair> = [OpPair { src: src.clone(), dst: dst.clone() }]
+    let _ = journal.record("Rename '$old_name' to '$trimmed'", JournalOp.RenameBatch { pairs: move pairs })
+    dst
+}
+
+priv fn resolve_collision(dst: str, policy: CollisionPolicy) -> Option<str> needs { std.sys.Fs } fails { VeinError } {
+    let exists = try { std.sys.Fs.exists(dst)? } catch { std.sys.IoError { kind, path: ep } => fail from_io_error(std.sys.IoError { kind, path: ep }) }
+    if !exists { return .Some(dst.clone()) }
+    match policy {
+        CollisionPolicy.Fail => fail VeinError.AlreadyExists { path: dst.clone() }
+        CollisionPolicy.Skip => .None
+        CollisionPolicy.KeepBoth => .Some(make_unique_path(dst)?)
+        CollisionPolicy.Replace => {
+            try {
+                let st = std.sys.Fs.lstat(dst)?
+                if st.kind == std.sys.FileKind.Dir {
+                    std.sys.Fs.remove_tree(dst)?
+                } else {
+                    std.sys.Fs.remove(dst)?
+                }
+            } catch {
+                std.sys.IoError { kind, path: ep } => fail from_io_error(std.sys.IoError { kind, path: ep })
+            }
+            .Some(dst.clone())
+        }
+    }
+}
+
+priv fn copy_tree_recursive(src: str, dst: str) needs { std.sys.Fs } fails { VeinError } {
+    let st = try { std.sys.Fs.lstat(src)? } catch { std.sys.IoError { kind, path: ep } => fail from_io_error(std.sys.IoError { kind, path: ep }) }
+    if st.kind == std.sys.FileKind.Dir {
+        try { std.sys.Fs.create_dir(dst)? } catch { std.sys.IoError { kind, path: ep } => fail from_io_error(std.sys.IoError { kind, path: ep }) }
+        let items = try { std.sys.Fs.list(src)? } catch { std.sys.IoError { kind, path: ep } => fail from_io_error(std.sys.IoError { kind, path: ep }) }
+        for item in items {
+            let cs = std.path.join(src, item.name)
+            let cd = std.path.join(dst, item.name)
+            copy_tree_recursive(cs, cd)?
+        }
+    } else {
+        let _ = try { std.sys.Fs.copy_file(src, dst)? } catch { std.sys.IoError { kind, path: ep } => fail from_io_error(std.sys.IoError { kind, path: ep }) }
+    }
+}
+
+/// Real Cut/Paste (atomic same-volume rename, safe copy-then-remove across volumes).
+pub fn move_items(
+    sources: [str],
+    dest_dir: str,
+    policy: CollisionPolicy,
+    mut journal: UndoJournal
+) -> Vec<OpPair> needs { std.sys.Fs } fails { VeinError } {
+    let norm_dest = std.path.normalize(dest_dir)
+    let moved: Vec<OpPair> = []
+    for raw_src in sources {
+        let src = std.path.normalize(raw_src)
+        let name = leaf_name(src)
+        let target = std.path.join(norm_dest, name)
+        if src == target { continue }
+        let .Some(final_dst) = resolve_collision(target, policy)? else { continue }
+        let renamed_ok = try {
+            std.sys.Fs.rename(src, final_dst)?
+            true
+        } catch {
+                std.sys.IoError { .. } => {
+                    // Cross-volume fallback: copy then remove source
+                    copy_tree_recursive(src, final_dst)?
+                    try {
+                        let st = std.sys.Fs.lstat(src)?
+                        if st.kind == std.sys.FileKind.Dir {
+                            std.sys.Fs.remove_tree(src)?
+                        } else {
+                            std.sys.Fs.remove(src)?
+                        }
+                    } catch {
+                        std.sys.IoError { kind, path: ep } => fail from_io_error(std.sys.IoError { kind, path: ep })
+                    }
+                    true
+                }
+        }
+        if renamed_ok {
+            moved.push(OpPair { src: src.clone(), dst: final_dst.clone() })
+        }
+    }
+    if !moved.is_empty() {
+        let count = moved.len()
+        let _ = journal.record("Move $count item(s)", JournalOp.MoveBatch { pairs: moved.clone() })
+    }
+    moved
+}
+
+pub fn copy_items(
+    sources: [str],
+    dest_dir: str,
+    policy: CollisionPolicy,
+    mut journal: UndoJournal
+) -> Vec<str> needs { std.sys.Fs } fails { VeinError } {
+    let norm_dest = std.path.normalize(dest_dir)
+    let created: Vec<str> = []
+    for raw_src in sources {
+        let src = std.path.normalize(raw_src)
+        let name = leaf_name(src)
+        let target = std.path.join(norm_dest, name)
+        let effective_policy = if src == target { CollisionPolicy.KeepBoth } else { policy }
+        let .Some(final_dst) = resolve_collision(target, effective_policy)? else { continue }
+        copy_tree_recursive(src, final_dst)?
+        created.push(final_dst)
+    }
+    if !created.is_empty() {
+        let count = created.len()
+        let _ = journal.record("Copy $count item(s)", JournalOp.CopyBatch { created_paths: created.clone() })
+    }
+    created
+}
+
+pub fn trash_items(
+    paths: [str],
+    mut journal: UndoJournal
+) -> Vec<TrashResult> needs { MacBridge } fails { VeinError } {
+    let trashed: Vec<TrashResult> = []
+    for raw in paths {
+        let res = MacBridge.trash_item(std.path.normalize(raw))?
+        trashed.push(res)
+    }
+    if !trashed.is_empty() {
+        let count = trashed.len()
+        let _ = journal.record("Trash $count item(s)", JournalOp.TrashBatch { items: trashed.clone() })
+    }
+    trashed
+}
+
+pub fn permanent_delete_items(paths: [str]) -> Vec<str> needs { std.sys.Fs } fails { VeinError } {
+    let deleted: Vec<str> = []
+    for raw in paths {
+        let trimmed = raw.trim()
+        if trimmed.is_empty() {
+            fail VeinError.InvalidInput { detail: "Cannot permanently delete empty path" }
+        }
+        let norm = std.path.normalize(trimmed)
+        if norm.is_empty() || norm == "/" {
+            fail VeinError.InvalidInput { detail: "Refusing to permanently delete root path" }
+        }
+        let st = try {
+            std.sys.Fs.lstat(norm)?
+        } catch {
+            std.sys.IoError { kind, path: ep } => fail from_io_error(std.sys.IoError { kind, path: ep })
+        }
+        try {
+            if st.kind == std.sys.FileKind.Dir {
+                std.sys.Fs.remove_tree(norm)?
+            } else {
+                std.sys.Fs.remove(norm)?
+            }
+        } catch {
+            std.sys.IoError { kind, path: ep } => fail from_io_error(std.sys.IoError { kind, path: ep })
+        }
+        deleted.push(norm)
+    }
+    deleted
+}
+
+priv fn pad_number(n: u64, width: u64) -> str {
+    let s = "$n"
+    if s.len() >= width { return s }
+    let out = std.bytes.Bytes.with_capacity(width)
+    for _ in 0u64..(width - s.len()) {
+        out.push_byte(48u8)
+    }
+    out.push_str(s)
+    out.to_str() ?? s
+}
+
+priv fn apply_case_mode(name: str, mode: BulkCaseMode) -> str {
+    match mode {
+        BulkCaseMode.Keep => name.clone()
+        BulkCaseMode.Lower => ascii_lower(name)
+        BulkCaseMode.Upper => ascii_upper(name)
+        BulkCaseMode.Kebab => normalize_filename_kebab(name)
+    }
+}
+
+/// Pure dry-run preview for deterministic Bulk Rename. Checks both intra-batch duplicate
+/// destinations and existing on-disk collisions before touching a single file.
+pub fn plan_bulk_rename(
+    paths: [str],
+    spec: BulkRenameSpec
+) -> BulkRenamePlan needs { std.sys.Fs } {
+    let steps: Vec<RenameStep> = []
+    let seen_dst: Vec<str> = []
+    let src_set: Vec<str> = []
+    for p in paths { src_set.push(std.path.normalize(p)) }
+
+    let has_conflicts = false
+    let changed_count: u64 = 0u64
+
+    for idx in 0u64..paths.len() {
+        let src = std.path.normalize(paths[idx])
+        let dir = parent_dir(src) ?? "/"
+        let src_name = leaf_name(src)
+        let ext = extract_ext(src_name)
+        let stem = if ext.is_empty() {
+            src_name.clone()
+        } else {
+            let cut = src_name.len() - ext.len() - 1u64
+            let v: view str = src_name[0u64..cut]
+            v.to_owned()
+        }
+
+        let next_stem = if !spec.find.is_empty() {
+            stem.replace(spec.find, spec.replace)
+        } else {
+            stem.clone()
+        }
+
+        let built = std.bytes.Bytes.with_capacity(next_stem.len() + 32u64)
+        built.push_str(spec.prefix)
+        built.push_str(next_stem)
+        built.push_str(spec.suffix)
+        if spec.number_start is .Some(start) {
+            built.push_str("-")
+            built.push_str(pad_number(start + idx, spec.number_pad))
+        }
+        let stem_str = built.to_str() ?? next_stem
+        let raw_dst_name = if ext.is_empty() {
+            stem_str
+        } else {
+            "$stem_str.$ext"
+        }
+        let dst_name = apply_case_mode(raw_dst_name, spec.case_mode)
+        let dst = std.path.join(dir, dst_name)
+
+        let conflict = false
+        if dst_name.is_empty() || dst_name.contains("/") || dst_name == "." || dst_name == ".." {
+            conflict = true
+        }
+        if !conflict && contains_path(seen_dst, dst) {
+            conflict = true
+        }
+        if !conflict && dst != src && !contains_path(src_set, dst) {
+            let disk_taken = try { std.sys.Fs.exists(dst)? } catch { std.sys.IoError { .. } => false }
+            if disk_taken { conflict = true }
+        }
+        seen_dst.push(dst.clone())
+        if conflict { has_conflicts = true }
+        if dst != src { changed_count += 1u64 }
+
+        steps.push(RenameStep {
+            src_path: src
+            dst_path: dst
+            src_name
+            dst_name
+            conflict
+        })
+    }
+
+    BulkRenamePlan { steps: move steps, has_conflicts, changed_count }
+}
+
+pub fn apply_bulk_rename(
+    plan: BulkRenamePlan,
+    mut journal: UndoJournal
+) -> Vec<OpPair> needs { std.sys.Fs } fails { VeinError } {
+    if plan.has_conflicts {
+        fail VeinError.InvalidInput { detail: "Bulk rename plan contains conflicts; resolve before applying" }
+    }
+    let active: Vec<RenameStep> = []
+    for st in plan.steps {
+        if st.src_path != st.dst_path { active.push(st.clone()) }
+    }
+    if active.is_empty() { return [] }
+
+    // Two-phase temp rename to safely handle cycles/swaps (e.g. a->b, b->a)
+    let temps: Vec<str> = []
+    for i in 0u64..active.len() {
+        let dir = parent_dir(active[i].src_path) ?? "/"
+        let tmp = make_unique_path(std.path.join(dir, ".vein-rename-tmp-$i"))?
+        try {
+            std.sys.Fs.rename(active[i].src_path, tmp)?
+        } catch {
+            std.sys.IoError { kind, path: ep } => fail from_io_error(std.sys.IoError { kind, path: ep })
+        }
+        temps.push(tmp)
+    }
+
+    let pairs: Vec<OpPair> = []
+    for i in 0u64..active.len() {
+        try {
+            std.sys.Fs.rename(temps[i], active[i].dst_path)?
+        } catch {
+            std.sys.IoError { kind, path: ep } => fail from_io_error(std.sys.IoError { kind, path: ep })
+        }
+        pairs.push(OpPair { src: active[i].src_path.clone(), dst: active[i].dst_path.clone() })
+    }
+
+    let count = pairs.len()
+    let _ = journal.record("Bulk rename $count item(s)", JournalOp.RenameBatch { pairs: pairs.clone() })
+    pairs
+}
+
+pub fn undo_last(mut journal: UndoJournal) -> Option<str> needs { std.sys.Fs } fails { VeinError } {
+    if journal.undo_stack.is_empty() { return .None }
+    let entry = try { journal.undo_stack.pop()? } catch { NotFound => return .None }
+    match entry.op {
+        JournalOp.CreateDir { path } => {
+            try { std.sys.Fs.remove_tree(path)? } catch { std.sys.IoError { kind, path: ep } => fail from_io_error(std.sys.IoError { kind, path: ep }) }
+        }
+        JournalOp.CreateFile { path } => {
+            try { std.sys.Fs.remove(path)? } catch { std.sys.IoError { kind, path: ep } => fail from_io_error(std.sys.IoError { kind, path: ep }) }
+        }
+        JournalOp.CreateFolderWithItems { folder_path, pairs } => {
+            let n = pairs.len()
+            for k in 0u64..n {
+                let p = pairs[n - 1u64 - k]
+                try { std.sys.Fs.rename(p.dst, p.src)? } catch { std.sys.IoError { kind, path: ep } => fail from_io_error(std.sys.IoError { kind, path: ep }) }
+            }
+            try { std.sys.Fs.remove_tree(folder_path)? } catch { std.sys.IoError { kind, path: ep } => fail from_io_error(std.sys.IoError { kind, path: ep }) }
+        }
+        JournalOp.RenameBatch { pairs } => {
+            // Reverse order + two-phase safe undo
+            let n = pairs.len()
+            let temps: Vec<str> = []
+            for i in 0u64..n {
+                let p = pairs[i]
+                let dir = parent_dir(p.dst) ?? "/"
+                let tmp = make_unique_path(std.path.join(dir, ".vein-undo-tmp-$i"))?
+                try { std.sys.Fs.rename(p.dst, tmp)? } catch { std.sys.IoError { kind, path: ep } => fail from_io_error(std.sys.IoError { kind, path: ep }) }
+                temps.push(tmp)
+            }
+            for i in 0u64..n {
+                try { std.sys.Fs.rename(temps[i], pairs[i].src)? } catch { std.sys.IoError { kind, path: ep } => fail from_io_error(std.sys.IoError { kind, path: ep }) }
+            }
+        }
+        JournalOp.MoveBatch { pairs } => {
+            let n = pairs.len()
+            for k in 0u64..n {
+                let p = pairs[n - 1u64 - k]
+                try { std.sys.Fs.rename(p.dst, p.src)? } catch { std.sys.IoError { kind, path: ep } => fail from_io_error(std.sys.IoError { kind, path: ep }) }
+            }
+        }
+        JournalOp.CopyBatch { created_paths } => {
+            for p in created_paths {
+                try {
+                    let st = std.sys.Fs.lstat(p)?
+                    if st.kind == std.sys.FileKind.Dir {
+                        std.sys.Fs.remove_tree(p)?
+                    } else {
+                        std.sys.Fs.remove(p)?
+                    }
+                } catch {
+                    std.sys.IoError { kind, path: ep } => fail from_io_error(std.sys.IoError { kind, path: ep })
+                }
+            }
+        }
+        JournalOp.TrashBatch { items } => {
+            let n = items.len()
+            for k in 0u64..n {
+                let item = items[n - 1u64 - k]
+                if !item.trashed_path.is_empty() {
+                    try {
+                        std.sys.Fs.rename(item.trashed_path, item.original_path)?
+                    } catch {
+                        std.sys.IoError { kind, path: ep } => fail from_io_error(std.sys.IoError { kind, path: ep })
+                    }
+                }
+            }
+        }
+    }
+    let label = entry.label.clone()
+    journal.redo_stack.push(move entry)
+    .Some(label)
+}

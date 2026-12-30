@@ -1,0 +1,153 @@
+namespace vein.core
+
+// Streamer / Screen-Sharing Mode privacy engine:
+// Automatically detects sensitive filenames (.env, keys, certs, credentials) and redacts
+// secrets, API tokens, passwords, JWTs, emails, and IP addresses from previews, editor views,
+// and breadcrumb paths when Streamer Mode is active.
+
+pub fn is_sensitive_filename(name: str) -> bool {
+    let low = ascii_lower(name)
+    if low == ".env" || low.starts_with(".env.") || low.ends_with(".env") { return true }
+    if low.ends_with(".pem") || low.ends_with(".key") || low.ends_with(".p12") || low.ends_with(".pfx") || low.ends_with(".kdbx") {
+        return true
+    }
+    if low == ".npmrc" || low == ".netrc" || low == ".pypirc" || low == "credentials" || low == "credentials.json" {
+        return true
+    }
+    if low.starts_with("id_rsa") || low.starts_with("id_ed25519") || low.starts_with("id_ecdsa") {
+        return true
+    }
+    if low.contains("secret") || low.contains("apikey") || low.contains("api_key") || low.contains("private_key") || low.contains("password") {
+        return true
+    }
+    false
+}
+
+pub fn redact_path_for_stream(path: str, home: str) -> str {
+    if !home.is_empty() && path.starts_with(home) {
+        let tail: view str = path[home.len()..path.len()]
+        return "~${tail.to_owned()}"
+    }
+    path.clone()
+}
+
+pub fn redact_line_secrets(line: str) -> str {
+    let trimmed = line.trim()
+    if trimmed.is_empty() { return line.clone() }
+
+    // 1. Key=Value or Key: Value lines whose key mentions a secret/credential/token/key/password
+    if find_char_index(line, 61u8) is .Some(eq) {
+        let lhs_v: view str = line[0u64..eq]
+        let lhs = lhs_v.to_owned()
+        if key_looks_sensitive(lhs) {
+            return "${lhs}=[REDACTED]"
+        }
+    }
+    if find_char_index(line, 58u8) is .Some(col) {
+        let lhs_v: view str = line[0u64..col]
+        let lhs = lhs_v.to_owned()
+        if key_looks_sensitive(lhs) {
+            return "${lhs}: [REDACTED]"
+        }
+    }
+
+    // 2. Token-by-token redaction for inline API keys, JWTs, Bearer tokens, emails, and IPv4s
+    let parts = line.split(" ")
+    if parts.len() <= 1u64 {
+        return redact_single_token(line)
+    }
+    let out: Vec<str> = []
+    let prev_bearer = false
+    for part in parts {
+        if prev_bearer {
+            out.push("[REDACTED_TOKEN]")
+            prev_bearer = false
+        } else {
+            let low = ascii_lower(part)
+            if low == "bearer" || low == "basic" {
+                out.push(part.clone())
+                prev_bearer = true
+            } else {
+                out.push(redact_single_token(part))
+            }
+        }
+    }
+    std.text.join(out, " ")
+}
+
+priv fn key_looks_sensitive(lhs: str) -> bool {
+    let low = ascii_lower(lhs)
+    low.contains("secret") || low.contains("token") || low.contains("password") || low.contains("passwd")
+        || low.contains("pwd") || low.contains("api_key") || low.contains("apikey") || low.contains("auth")
+        || low.contains("private") || low.contains("credential") || low.contains("signing")
+        || low.contains("dsn") || low.contains("connection_string") || low.contains("database_url")
+        || low.contains("client_id") || low.contains("webhook") || low.contains("cookie")
+        || low.contains("session") || low.contains("ssn") || low.contains("stripe") || low.contains("openai")
+        || low.contains("anthropic") || low.contains("aws_") || low.contains("github_") || low.contains("npm_token")
+}
+
+priv fn redact_single_token(tok: str) -> str {
+    let clean = strip_quotes_and_punct(tok)
+    if clean.is_empty() { return tok.clone() }
+
+    // Known secret prefixes: OpenAI/Stripe sk-, GitHub ghp_/gho_/github_pat_, AWS AKIA, Slack xox, Google AIza, JWT eyJ
+    if clean.starts_with("sk-") || clean.starts_with("pk_live_") || clean.starts_with("sk_live_")
+        || clean.starts_with("ghp_") || clean.starts_with("gho_") || clean.starts_with("ghu_")
+        || clean.starts_with("github_pat_") || clean.starts_with("AKIA") || clean.starts_with("ASIA")
+        || clean.starts_with("xoxb-") || clean.starts_with("xoxp-") || clean.starts_with("AIza")
+        || clean.starts_with("eyJhbGciOi") || clean.starts_with("glpat-") || clean.starts_with("npm_") {
+        return "[REDACTED_SECRET]"
+    }
+
+    // Emails: contains '@' with non-empty local + domain containing '.'
+    if looks_like_email(clean) {
+        return "[REDACTED_EMAIL]"
+    }
+
+    // IPv4 addresses (e.g. 192.168.1.42 or 10.0.0.5)
+    if looks_like_ipv4(clean) {
+        return "[REDACTED_IP]"
+    }
+
+    tok.clone()
+}
+
+priv fn strip_quotes_and_punct(s: str) -> str {
+    let start: u64 = 0u64
+    let end: u64 = s.len()
+    while start < end && is_trim_punct(s.byte(start)) { start += 1u64 }
+    while end > start && is_trim_punct(s.byte(end - 1u64)) { end -= 1u64 }
+    if start >= end { return "" }
+    let v: view str = s[start..end]
+    v.to_owned()
+}
+
+priv fn is_trim_punct(b: u8) -> bool {
+    b == 34u8 || b == 39u8 || b == 44u8 || b == 59u8 || b == 40u8 || b == 41u8 || b == 91u8 || b == 93u8 || b == 123u8 || b == 125u8 || b == 60u8 || b == 62u8
+}
+
+priv fn find_char_index(s: str, target: u8) -> Option<u64> {
+    for i in 0u64..s.len() {
+        if s.byte(i) == target { return .Some(i) }
+    }
+    .None
+}
+
+priv fn looks_like_email(s: str) -> bool {
+    let .Some(at) = find_char_index(s, 64u8) else { return false }
+    if at == 0u64 || at + 3u64 >= s.len() { return false }
+    if s.contains("://") { return false }
+    let dom: view str = s[(at + 1u64)..s.len()]
+    dom.to_owned().contains(".")
+}
+
+priv fn looks_like_ipv4(s: str) -> bool {
+    let parts = s.split(".")
+    if parts.len() != 4u64 { return false }
+    for p in parts {
+        if p.is_empty() || p.len() > 3u64 { return false }
+        let n = std.num.parse_u64(p) ?? 999u64
+        if n > 255u64 { return false }
+    }
+    true
+}

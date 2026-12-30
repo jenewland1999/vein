@@ -1,0 +1,159 @@
+namespace vein.core
+
+@derive(Eq, Show, std.Json)
+pub struct FolderAppearance {
+    color: u8 = 0u8
+    symbol: str = ""
+    description: str = ""
+    generated: bool = false
+}
+
+@derive(Eq, Show, std.Json)
+pub struct FolderAppearanceRecord {
+    path: str
+    color: u8 = 0u8
+    symbol: str = ""
+    description: str = ""
+    generated: bool = false
+}
+
+@derive(Eq, Show)
+pub struct FolderSymbolItem {
+    symbol: str
+    label: str
+    category: str
+}
+
+/// Curated searchable SF Symbol catalog for custom folder icons.
+pub fn folder_symbol_catalog() -> Vec<FolderSymbolItem> {
+    [
+        FolderSymbolItem { symbol: "", label: "Default Folder", category: "General" },
+        FolderSymbolItem { symbol: "folder.fill", label: "Folder", category: "General" },
+        FolderSymbolItem { symbol: "star.fill", label: "Star", category: "General" },
+        FolderSymbolItem { symbol: "bookmark.fill", label: "Bookmark", category: "General" },
+        FolderSymbolItem { symbol: "heart.fill", label: "Heart", category: "General" },
+        FolderSymbolItem { symbol: "bolt.fill", label: "Bolt", category: "General" },
+        FolderSymbolItem { symbol: "flame.fill", label: "Flame", category: "General" },
+        FolderSymbolItem { symbol: "sparkles", label: "Sparkles", category: "General" },
+        FolderSymbolItem { symbol: "chevron.left.forwardslash.chevron.right", label: "Code", category: "Code" },
+        FolderSymbolItem { symbol: "terminal.fill", label: "Terminal", category: "Code" },
+        FolderSymbolItem { symbol: "hammer.fill", label: "Build", category: "Code" },
+        FolderSymbolItem { symbol: "cpu", label: "Compute", category: "Code" },
+        FolderSymbolItem { symbol: "shippingbox.fill", label: "Packages", category: "Code" },
+        FolderSymbolItem { symbol: "gearshape.fill", label: "Config", category: "Code" },
+        FolderSymbolItem { symbol: "photo.fill", label: "Photos", category: "Media" },
+        FolderSymbolItem { symbol: "film.fill", label: "Video", category: "Media" },
+        FolderSymbolItem { symbol: "music.note", label: "Music", category: "Media" },
+        FolderSymbolItem { symbol: "waveform", label: "Audio", category: "Media" },
+        FolderSymbolItem { symbol: "paintbrush.fill", label: "Design", category: "Media" },
+        FolderSymbolItem { symbol: "camera.fill", label: "Camera", category: "Media" },
+        FolderSymbolItem { symbol: "doc.text.fill", label: "Documents", category: "Work" },
+        FolderSymbolItem { symbol: "book.closed.fill", label: "Books", category: "Work" },
+        FolderSymbolItem { symbol: "tray.full.fill", label: "Inbox", category: "Work" },
+        FolderSymbolItem { symbol: "archivebox.fill", label: "Archive", category: "Work" },
+        FolderSymbolItem { symbol: "briefcase.fill", label: "Work", category: "Work" },
+        FolderSymbolItem { symbol: "dollarsign.circle.fill", label: "Finance", category: "Work" },
+        FolderSymbolItem { symbol: "lock.fill", label: "Private", category: "System" },
+        FolderSymbolItem { symbol: "key.fill", label: "Keys", category: "System" },
+        FolderSymbolItem { symbol: "shield.fill", label: "Security", category: "System" },
+        FolderSymbolItem { symbol: "cloud.fill", label: "Cloud", category: "System" },
+        FolderSymbolItem { symbol: "globe", label: "Web", category: "System" },
+        FolderSymbolItem { symbol: "gamecontroller.fill", label: "Games", category: "Personal" }
+    ]
+}
+
+pub fn folder_color_name(idx: u8) -> str {
+    if idx == 1u8 { return "Blue" }
+    if idx == 2u8 { return "Violet" }
+    if idx == 3u8 { return "Pink" }
+    if idx == 4u8 { return "Red" }
+    if idx == 5u8 { return "Orange" }
+    if idx == 6u8 { return "Amber" }
+    if idx == 7u8 { return "Green" }
+    if idx == 8u8 { return "Teal" }
+    "Default"
+}
+
+priv fn sanitize_pipe(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if b == 124u8 || b == 10u8 || b == 13u8 || b == 9u8 {
+            out.push_byte(32u8)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() ?? ""
+}
+
+pub fn encode_appearance_xattr(a: FolderAppearance) -> str {
+    if a.color == 0u8 && a.symbol.is_empty() && a.description.is_empty() {
+        return ""
+    }
+    let g = if a.generated { "1" } else { "0" }
+    "${a.color}|${sanitize_pipe(a.symbol)}|$g|${sanitize_pipe(a.description)}"
+}
+
+pub fn parse_appearance_xattr(raw: str) -> FolderAppearance {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() { return FolderAppearance {} }
+    let parts = trimmed.split("|")
+    let col: u8 = if !parts.is_empty() {
+        let parsed = parse_i64(parts[0])
+        if parsed >= 0i64 && parsed <= 8i64 { parsed.to_u8() } else { 0u8 }
+    } else {
+        0u8
+    }
+    let sym = if parts.len() >= 2u64 { parts[1].trim() } else { "" }
+    let gen = if parts.len() >= 3u64 { parts[2].trim() == "1" } else { false }
+    let desc = if parts.len() >= 4u64 { parts[3].trim() } else { "" }
+    FolderAppearance { color: col, symbol: sym, description: desc, generated: gen }
+}
+
+pub fn load_folder_appearance(path: str, cfg: VeinConfig) -> FolderAppearance needs { MacBridge } {
+    let norm = std.path.normalize(path)
+    let raw = MacBridge.get_xattr(norm, "com.vein.appearance")
+    if !raw.is_empty() {
+        return parse_appearance_xattr(raw)
+    }
+    for rec in cfg.folder_appearances {
+        if std.path.normalize(rec.path) == norm {
+            return FolderAppearance {
+                color: rec.color
+                symbol: rec.symbol.clone()
+                description: rec.description.clone()
+                generated: rec.generated
+            }
+        }
+    }
+    FolderAppearance {}
+}
+
+pub fn save_folder_appearance(
+    path: str,
+    a: FolderAppearance,
+    mut cfg: VeinConfig
+) needs { MacBridge } {
+    let norm = std.path.normalize(path)
+    let encoded = encode_appearance_xattr(a)
+    let _ = MacBridge.set_xattr(norm, "com.vein.appearance", encoded)
+
+    // Keep config fallback in sync for volumes without xattr support
+    let next: Vec<FolderAppearanceRecord> = []
+    for rec in cfg.folder_appearances {
+        if std.path.normalize(rec.path) != norm {
+            next.push(rec.clone())
+        }
+    }
+    if a.color != 0u8 || !a.symbol.is_empty() || !a.description.is_empty() {
+        next.push(FolderAppearanceRecord {
+            path: norm
+            color: a.color
+            symbol: a.symbol.clone()
+            description: a.description.clone()
+            generated: a.generated
+        })
+    }
+    cfg.folder_appearances = move next
+}

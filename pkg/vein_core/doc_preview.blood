@@ -1,0 +1,348 @@
+namespace vein.core
+
+@derive(Eq, Show, std.Json)
+pub struct EmailPreview {
+    subject: str = "", from: str = "", to: str = "", cc: str = "", date: str = ""
+    attachments: Vec<str> = [], body: str = ""
+}
+
+@derive(Eq, Show, std.Json)
+pub struct OfficePreview {
+    kind: str = "", title: str = "", sections: Vec<str> = []
+    table_rows: Vec<Vec<str>> = [], slide_count: u64 = 0u64, note: str = ""
+}
+
+priv fn dp_bytes_to_str(b: std.bytes.Bytes) -> str {
+    if (try { Option<str>.Some(b.to_str()?) } catch { _ => Option<str>.None }) is .Some(ok) { return ok }
+    let v = b.view_of(); let out = std.bytes.Bytes.with_capacity(v.len() * 2u64)
+    for i in 0u64..v.len() {
+        let c = v[i]
+        if c < 128u8 { out.push_byte(c) } else { out.push_byte(192u8 | (c >> 6u8)); out.push_byte(128u8 | (c & 63u8)) }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn dp_norm_lf(s: str) -> str {
+    let n = s.len(); let out = std.bytes.Bytes.with_capacity(n); let i = 0u64
+    while i < n {
+        let b = s.byte(i)
+        if b == 13u8 { out.push_byte(10u8); i += if i + 1u64 < n && s.byte(i + 1u64) == 10u8 { 2u64 } else { 1u64 } }
+        else { out.push_byte(b); i += 1u64 }
+    }
+    dp_bytes_to_str(out)
+}
+
+priv fn dp_hex_val(b: u8) -> Option<u8> {
+    if b >= 48u8 && b <= 57u8 { .Some(b - 48u8) } else if b >= 97u8 && b <= 102u8 { .Some(b - 87u8) } else if b >= 65u8 && b <= 70u8 { .Some(b - 55u8) } else { .None }
+}
+
+priv fn dp_decode_qp(s: str) -> str {
+    let n = s.len(); let out = std.bytes.Bytes.with_capacity(n); let i = 0u64
+    while i < n {
+        let b = s.byte(i)
+        if b == 61u8 {
+            if i + 2u64 < n && s.byte(i + 1u64) == 13u8 && s.byte(i + 2u64) == 10u8 { i += 3u64; continue }
+            if i + 1u64 < n && s.byte(i + 1u64) == 10u8 { i += 2u64; continue }
+            if i + 1u64 == n { i += 1u64; continue }
+            if i + 2u64 < n {
+                if dp_hex_val(s.byte(i + 1u64)) is .Some(hi) { if dp_hex_val(s.byte(i + 2u64)) is .Some(lo) { out.push_byte((hi << 4u8) | lo); i += 3u64; continue } }
+            }
+        }
+        if b == 13u8 && i + 1u64 < n && s.byte(i + 1u64) == 10u8 { i += 1u64; continue }
+        out.push_byte(b); i += 1u64
+    }
+    dp_bytes_to_str(out)
+}
+
+priv fn dp_b64_val(b: u8) -> Option<u8> {
+    if b >= 65u8 && b <= 90u8 { .Some(b - 65u8) } else if b >= 97u8 && b <= 122u8 { .Some(b - 71u8) }
+    else if b >= 48u8 && b <= 57u8 { .Some(b + 4u8) } else if b == 43u8 || b == 45u8 { .Some(62u8) }
+    else if b == 47u8 || b == 95u8 { .Some(63u8) } else { .None }
+}
+
+priv fn dp_decode_b64(s: str) -> str {
+    let n = s.len(); let out = std.bytes.Bytes.with_capacity((n * 3u64) / 4u64 + 4u64)
+    let q0 = 0u8; let q1 = 0u8; let q2 = 0u8; let k = 0u8
+    for i in 0u64..n {
+        let b = s.byte(i)
+        if b == 61u8 { break }
+        let .Some(v) = dp_b64_val(b) else { continue }
+        if k == 0u8 { q0 = v; k = 1u8 } else if k == 1u8 { q1 = v; k = 2u8 } else if k == 2u8 { q2 = v; k = 3u8 }
+        else { out.push_byte((q0 << 2u8) | (q1 >> 4u8)); out.push_byte(((q1 & 15u8) << 4u8) | (q2 >> 2u8)); out.push_byte(((q2 & 3u8) << 6u8) | v); k = 0u8 }
+    }
+    if k >= 2u8 { out.push_byte((q0 << 2u8) | (q1 >> 4u8)) }
+    if k >= 3u8 { out.push_byte(((q1 & 15u8) << 4u8) | (q2 >> 2u8)) }
+    dp_bytes_to_str(out)
+}
+
+priv fn dp_decode_entities(s: str) -> str {
+    let n = s.len(); let out = std.bytes.Bytes.with_capacity(n); let i = 0u64
+    while i < n {
+        if s.byte(i) == 38u8 {
+            let semi: Option<u64> = .None; let lim = if i + 12u64 < n { i + 12u64 } else { n }
+            for j in (i + 1u64)..lim {
+                let jb = s.byte(j)
+                if jb == 59u8 { semi = .Some(j); break }
+                if jb == 38u8 || jb == 32u8 || jb == 10u8 || jb == 60u8 { break }
+            }
+            if semi is .Some(end_idx) {
+                let ev: view str = s[(i + 1u64)..end_idx]; let ent = ascii_lower(ev.to_owned()); let matched = true
+                if ent == "amp" { out.push_byte(38u8) } else if ent == "lt" { out.push_byte(60u8) } else if ent == "gt" { out.push_byte(62u8) }
+                else if ent == "quot" { out.push_byte(34u8) } else if ent == "apos" || ent == "#39" || ent == "#x27" { out.push_byte(39u8) }
+                else if ent == "nbsp" || ent == "#160" || ent == "#xa0" { out.push_byte(32u8) }
+                else if ent == "#10" || ent == "#xa" || ent == "#x0a" { out.push_byte(10u8) }
+                else if ent == "#9" || ent == "#x9" { out.push_byte(9u8) } else if ent == "#13" || ent == "#xd" { () }
+                else if ent.len() >= 2u64 && ent.byte(0u64) == 35u8 && ent.byte(1u64) != 120u8 {
+                    let dv: view str = ent[1u64..ent.len()]; let c = parse_i64(dv.to_owned())
+                    if c >= 32i64 && c < 127i64 { out.push_byte(c.to_u8()) }
+                    else if c == 8216i64 || c == 8217i64 { out.push_byte(39u8) } else if c == 8220i64 || c == 8221i64 { out.push_byte(34u8) }
+                    else if c == 8211i64 || c == 8212i64 { out.push_byte(45u8) } else { matched = false }
+                } else { matched = false }
+                if matched { i = end_idx + 1u64; continue }
+            }
+        }
+        out.push_byte(s.byte(i)); i += 1u64
+    }
+    dp_bytes_to_str(out)
+}
+
+priv fn dp_find_sub(hay: str, needle: str, from_idx: u64) -> Option<u64> {
+    let hn = hay.len(); let nn = needle.len()
+    if nn == 0u64 || from_idx + nn > hn { return .None }
+    for i in from_idx..(hn - nn + 1u64) {
+        let ok = true; for k in 0u64..nn { if hay.byte(i + k) != needle.byte(k) { ok = false; break } }
+        if ok { return .Some(i) }
+    }
+    .None
+}
+
+priv fn dp_strip_html(html: str) -> str {
+    let low = ascii_lower(html); let n = html.len(); let out = std.bytes.Bytes.with_capacity(n)
+    let i = 0u64; let nl_run = 0u64
+    while i < n {
+        if html.byte(i) == 60u8 {
+            if i + 6u64 <= n { let v: view str = low[i..(i + 6u64)]; if v.to_owned() == "<style" { i = match dp_find_sub(low, "</style>", i + 6u64) { .Some(e) => e + 8u64, .None => n }; continue } }
+            if i + 7u64 <= n { let v: view str = low[i..(i + 7u64)]; if v.to_owned() == "<script" { i = match dp_find_sub(low, "</script>", i + 7u64) { .Some(e) => e + 9u64, .None => n }; continue } }
+            if i + 4u64 <= n { let v: view str = low[i..(i + 4u64)]; if v.to_owned() == "<!--" { i = match dp_find_sub(low, "-->", i + 4u64) { .Some(e) => e + 3u64, .None => n }; continue } }
+            let gt = i + 1u64; while gt < n && html.byte(gt) != 62u8 { gt += 1u64 }
+            let tv: view str = low[(i + 1u64)..(if gt < n { gt } else { n })]; let tag = tv.to_owned().trim()
+            if tag == "br" || tag.starts_with("br ") || tag.starts_with("br/") || tag == "/p" || tag == "/div" || tag == "/tr" || tag == "/li" || tag.starts_with("/h") {
+                if nl_run < 2u64 { out.push_byte(10u8); nl_run += 1u64 }
+            } else if tag == "li" || tag.starts_with("li ") {
+                if nl_run == 0u64 { out.push_byte(10u8) }
+                out.push_str("- "); nl_run = 0u64
+            }
+            i = if gt < n { gt + 1u64 } else { n }; continue
+        }
+        let b = html.byte(i)
+        if b == 10u8 { if nl_run < 2u64 { out.push_byte(10u8); nl_run += 1u64 } }
+        else if b != 13u8 { out.push_byte(b); if b != 32u8 && b != 9u8 { nl_run = 0u64 } }
+        i += 1u64
+    }
+    dp_decode_entities(dp_bytes_to_str(out)).trim()
+}
+
+priv fn dp_split_hdr_body(s: str) -> (str, str) {
+    if s.starts_with("\n") { let bv: view str = s[1u64..s.len()]; return ("", bv.to_owned()) }
+    if dp_find_sub(s, "\n\n", 0u64) is .Some(idx) {
+        let hv: view str = s[0u64..idx]; let bv: view str = s[(idx + 2u64)..s.len()]; return (hv.to_owned(), bv.to_owned())
+    }
+    (s.clone(), "")
+}
+
+priv fn dp_parse_headers(hdr_block: str) -> Map<str, str> {
+    let m = Map.new<str, str>(); let unfolded: Vec<str> = []
+    for ln in hdr_block.split("\n") {
+        if !ln.is_empty() && (ln.byte(0u64) == 32u8 || ln.byte(0u64) == 9u8) && !unfolded.is_empty() {
+            let last = unfolded.len() - 1u64; unfolded[last] = "${unfolded[last]} ${ln.trim()}"
+        } else { unfolded.push(ln.clone()) }
+    }
+    for u in unfolded {
+        for i in 0u64..u.len() {
+            if u.byte(i) == 58u8 {
+                let kv: view str = u[0u64..i]; let vv: view str = u[(i + 1u64)..u.len()]
+                m.insert(ascii_lower(kv.to_owned().trim()), vv.to_owned().trim()); break
+            }
+        }
+    }
+    m
+}
+priv fn dp_mime_param(hdr: str, key_low: str) -> str {
+    let low = ascii_lower(hdr); let needle = "$key_low="; let pos = 0u64
+    while pos < low.len() {
+        let .Some(idx) = dp_find_sub(low, needle, pos) else { return "" }
+        let ok_prev = idx == 0u64 || low.byte(idx - 1u64) == 59u8 || low.byte(idx - 1u64) == 32u8 || low.byte(idx - 1u64) == 9u8 || low.byte(idx - 1u64) == 60u8
+        if !ok_prev { pos = idx + 1u64; continue }
+        let vs = idx + needle.len(); if vs >= hdr.len() { return "" }
+        if hdr.byte(vs) == 34u8 || hdr.byte(vs) == 39u8 {
+            let q = hdr.byte(vs); let ve = vs + 1u64; while ve < hdr.len() && hdr.byte(ve) != q { ve += 1u64 }
+            let sub: view str = hdr[(vs + 1u64)..ve]; return sub.to_owned().trim()
+        }
+        let ve = vs; while ve < hdr.len() && hdr.byte(ve) != 59u8 && hdr.byte(ve) != 32u8 && hdr.byte(ve) != 9u8 && hdr.byte(ve) != 10u8 && hdr.byte(ve) != 62u8 { ve += 1u64 }
+        let sub: view str = hdr[vs..ve]; return sub.to_owned().trim()
+    }
+    ""
+}
+
+priv fn dp_walk_mime(ct: str, cte: str, cd: str, body: str, mut plain: Vec<str>, mut html: Vec<str>, mut atts: Vec<str>, depth: u64) {
+    if depth > 6u64 { return }
+    let low_ct = ascii_lower(ct)
+    if low_ct.contains("multipart/") {
+        let bnd = dp_mime_param(ct, "boundary")
+        if bnd.is_empty() { return }
+        let chunks = body.split("--$bnd")
+        for idx in 1u64..chunks.len() {
+            let ch = chunks[idx]; let nl = dp_find_sub(ch, "\n", 0u64)
+            let head_ln = match nl { .Some(k) => { let hv: view str = ch[0u64..k]; hv.to_owned() }, .None => ch.clone() }
+            if head_ln.trim().starts_with("--") { break }
+            let .Some(nl_idx) = nl else { continue }
+            let end_len = if ch.ends_with("\n") { ch.len() - 1u64 } else { ch.len() }
+            if nl_idx + 1u64 > end_len { continue }
+            let pv: view str = ch[(nl_idx + 1u64)..end_len]; let pair = dp_split_hdr_body(pv.to_owned()); let ph = dp_parse_headers(pair.0)
+            dp_walk_mime(ph.get("content-type") ?? "", ph.get("content-transfer-encoding") ?? "", ph.get("content-disposition") ?? "", pair.1, mut plain, mut html, mut atts, depth + 1u64)
+        }
+        return
+    }
+    let f1 = dp_mime_param(cd, "filename"); let f2 = dp_mime_param(cd, "name"); let f3 = dp_mime_param(ct, "name")
+    let fname = if !f1.is_empty() { f1 } else if !f2.is_empty() { f2 } else { f3 }; let low_cd = ascii_lower(cd)
+    if low_cd.contains("attachment") || (!fname.is_empty() && !low_ct.starts_with("text/plain") && !low_ct.starts_with("text/html")) {
+        if !fname.is_empty() { let dup = false; for a in atts { if a == fname { dup = true; break } }; if !dup { atts.push(fname) } }
+        return
+    }
+    let low_cte = ascii_lower(cte)
+    let decoded = if low_cte.contains("quoted-printable") { dp_decode_qp(body) } else if low_cte.contains("base64") { dp_decode_b64(body) } else { body.clone() }
+    if low_ct.contains("text/html") { let st = dp_strip_html(decoded); if !st.is_empty() { html.push(st) } }
+    else if low_ct.is_empty() || low_ct.contains("text/") { let cl = decoded.trim(); if !cl.is_empty() { plain.push(cl) } }
+}
+
+pub fn parse_eml_text(raw: str) -> EmailPreview {
+    let pair = dp_split_hdr_body(dp_norm_lf(raw)); let hdrs = dp_parse_headers(pair.0)
+    let plain: Vec<str> = []; let html: Vec<str> = []; let atts: Vec<str> = []
+    dp_walk_mime(hdrs.get("content-type") ?? "", hdrs.get("content-transfer-encoding") ?? "", hdrs.get("content-disposition") ?? "", pair.1, mut plain, mut html, mut atts, 0u64)
+    let body = if !plain.is_empty() { std.text.join(plain, "\n\n") } else if !html.is_empty() { std.text.join(html, "\n\n") } else { "" }
+    EmailPreview { subject: hdrs.get("subject") ?? "", from: hdrs.get("from") ?? "", to: hdrs.get("to") ?? "", cc: hdrs.get("cc") ?? "", date: hdrs.get("date") ?? "", attachments: move atts, body }
+}
+
+pub fn parse_eml_file(path: str) -> Option<EmailPreview> needs { std.sys.Fs } {
+    let raw = try { std.sys.Fs.read_regular_bounded(path, 262144u64)? } catch { std.sys.IoError { .. } => return .None }
+    .Some(parse_eml_text(dp_bytes_to_str(raw)))
+}
+priv fn dp_tag_delim(b: u8) -> bool { b == 62u8 || b == 32u8 || b == 47u8 || b == 9u8 || b == 10u8 || b == 13u8 }
+priv fn dp_xml_blocks(xml: str, tag: str, max_items: u64) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []; let n = xml.len(); let open_p = "<$tag"; let close_p = "</$tag>"; let pos = 0u64
+    while pos < n && out.len() < max_items {
+        let .Some(idx) = dp_find_sub(xml, open_p, pos) else { break }
+        let after = idx + open_p.len()
+        if after >= n || !dp_tag_delim(xml.byte(after)) { pos = idx + 1u64; continue }
+        let gt = after; while gt < n && xml.byte(gt) != 62u8 { gt += 1u64 }
+        if gt >= n { break }
+        let av: view str = xml[after..gt]; let attrs = av.to_owned()
+        if gt > idx && xml.byte(gt - 1u64) == 47u8 { out.push((attrs, "")); pos = gt + 1u64; continue }
+        let .Some(cidx) = dp_find_sub(xml, close_p, gt + 1u64) else { break }
+        let iv: view str = xml[(gt + 1u64)..cidx]; out.push((attrs, iv.to_owned())); pos = cidx + close_p.len()
+    }
+    out
+}
+
+pub fn parse_docx_xml(xml: str) -> Vec<str> {
+    let out: Vec<str> = []; let p_blocks = dp_xml_blocks(xml, "w:p", 2000u64)
+    if !p_blocks.is_empty() {
+        for pb in p_blocks {
+            let buf = std.bytes.Bytes.with_capacity(pb.1.len())
+            for tb in dp_xml_blocks(pb.1, "w:t", 500u64) { buf.push_str(dp_decode_entities(tb.1)) }
+            let para = dp_bytes_to_str(buf).trim(); if !para.is_empty() { out.push(para) }
+        }
+        return out
+    }
+    for tb in dp_xml_blocks(xml, "w:t", 2000u64) { let t = dp_decode_entities(tb.1).trim(); if !t.is_empty() { out.push(t) } }
+    out
+}
+
+priv fn dp_col_idx(cell_ref: str) -> Option<u64> {
+    let col = 0u64; let n_let = 0u64
+    for i in 0u64..cell_ref.len() {
+        let b = cell_ref.byte(i)
+        if b >= 65u8 && b <= 90u8 { col = col * 26u64 + (b - 64u8).to_u64(); n_let += 1u64 }
+        else if b >= 97u8 && b <= 122u8 { col = col * 26u64 + (b - 96u8).to_u64(); n_let += 1u64 } else { break }
+    }
+    if n_let == 0u64 || col == 0u64 { .None } else { .Some(col - 1u64) }
+}
+
+pub fn parse_xlsx_xml(shared_xml: str, sheet_xml: str) -> Vec<Vec<str>> {
+    let shared: Vec<str> = []
+    for si in dp_xml_blocks(shared_xml, "si", 10000u64) {
+        let buf = std.bytes.Bytes.with_capacity(si.1.len())
+        for tb in dp_xml_blocks(si.1, "t", 64u64) { buf.push_str(dp_decode_entities(tb.1)) }
+        shared.push(dp_bytes_to_str(buf))
+    }
+    let rows: Vec<Vec<str>> = []
+    for rb in dp_xml_blocks(sheet_xml, "row", 80u64) {
+        let row: Vec<str> = []
+        for cb in dp_xml_blocks(rb.1, "c", 32u64) {
+            if dp_col_idx(dp_mime_param(cb.0, "r")) is .Some(ci) {
+                if ci >= 12u64 { continue }
+                while row.len() < ci { row.push("") }
+            } else if row.len() >= 12u64 { break }
+            let ct = dp_mime_param(cb.0, "t"); let vbs = dp_xml_blocks(cb.1, "v", 1u64)
+            let raw_v = if !vbs.is_empty() { dp_decode_entities(vbs[0].1).trim() } else { "" }
+            let val = if ct == "s" { let idx = parse_i64(raw_v).to_u64(); if idx < shared.len() { shared[idx].clone() } else { "" } }
+                else if ct == "inlineStr" { let buf = std.bytes.Bytes.with_capacity(32u64); for tb in dp_xml_blocks(cb.1, "t", 16u64) { buf.push_str(dp_decode_entities(tb.1)) }; dp_bytes_to_str(buf) }
+                else if ct == "b" { if raw_v == "1" { "TRUE" } else { "FALSE" } } else { raw_v }
+            if row.len() < 12u64 { row.push(val) }
+        }
+        if !row.is_empty() { rows.push(move row) }
+    }
+    rows
+}
+
+pub fn parse_pptx_slide_xml(xml: str) -> str {
+    let lines: Vec<str> = []; let p_blocks = dp_xml_blocks(xml, "a:p", 500u64)
+    if !p_blocks.is_empty() {
+        for pb in p_blocks {
+            let buf = std.bytes.Bytes.with_capacity(pb.1.len())
+            for tb in dp_xml_blocks(pb.1, "a:t", 200u64) { buf.push_str(dp_decode_entities(tb.1)) }
+            let ln = dp_bytes_to_str(buf).trim(); if !ln.is_empty() { lines.push(ln) }
+        }
+        return std.text.join(lines, "\n")
+    }
+    for tb in dp_xml_blocks(xml, "a:t", 500u64) { let t = dp_decode_entities(tb.1).trim(); if !t.is_empty() { lines.push(t) } }
+    std.text.join(lines, "\n")
+}
+
+priv fn dp_run_proc(prog: str, args: [str]) -> str needs { std.sys.Process } {
+    let cmd = std.sys.command(prog); for a in args { std.sys.arg(mut cmd, a) }; std.sys.timeout(mut cmd, 15000000000u64)
+    try { std.sys.Process.run(cmd)?.stdout } catch { std.sys.Nonzero { output } => if output.stdout.starts_with("<") { output.stdout } else { "" }, _ => "" }
+}
+pub fn parse_office_file(path: str, ext: str) -> Option<OfficePreview> needs { std.sys.Fs, std.sys.Process } {
+    if !(try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }) { return .None }
+    let low = if ext.starts_with(".") { let v: view str = ext[1u64..ext.len()]; ascii_lower(v.to_owned()) } else { ascii_lower(ext) }
+    if low == "docx" {
+        let xml = dp_run_proc("/usr/bin/unzip", ["-p", path.clone(), "word/document.xml"])
+        let paras = if !xml.is_empty() { parse_docx_xml(xml) } else { [] }
+        if paras.is_empty() {
+            let txt = dp_run_proc("/usr/bin/textutil", ["-convert", "txt", "-stdout", path.clone()])
+            for ln in txt.lines() { if !ln.trim().is_empty() { paras.push(ln.trim()) } }
+            if paras.is_empty() && xml.is_empty() { return .None }
+        }
+        return .Some(OfficePreview { kind: "docx", title: if !paras.is_empty() { paras[0].clone() } else { leaf_name(path) }, sections: move paras })
+    }
+    if low == "xlsx" {
+        let sh = dp_run_proc("/usr/bin/unzip", ["-p", path.clone(), "xl/sharedStrings.xml"])
+        let ws = dp_run_proc("/usr/bin/unzip", ["-p", path.clone(), "xl/worksheets/sheet1.xml"])
+        if ws.is_empty() { return .None }
+        let rows = parse_xlsx_xml(sh, ws)
+        return .Some(OfficePreview { kind: "xlsx", title: leaf_name(path), table_rows: move rows, note: if rows.len() >= 80u64 { "Showing first 80 rows of Sheet 1" } else { "Sheet 1" } })
+    }
+    if low == "pptx" {
+        let slides: Vec<str> = []
+        for s in 1u64..16u64 {
+            let sx = dp_run_proc("/usr/bin/unzip", ["-p", path.clone(), "ppt/slides/slide$s.xml"])
+            if sx.is_empty() { if s == 1u64 { return .None } else { break } }
+            slides.push(parse_pptx_slide_xml(sx))
+        }
+        let cnt = slides.len()
+        let title = if cnt > 0u64 && !slides[0].is_empty() { slides[0].lines()[0].trim() } else { leaf_name(path) }
+        return .Some(OfficePreview { kind: "pptx", title, sections: move slides, slide_count: cnt })
+    }
+    .None
+}

@@ -1,0 +1,495 @@
+namespace vein.core
+
+@derive(Eq, Show, std.Json)
+pub struct VaultManifest {
+    version: u64 = 2u64
+    name: str
+    salt_hex: str
+    verifier_hex: str
+    pqc_algorithm: str = "ML-KEM-1024 + AES-256-CTR + HMAC-SHA512"
+    pqc_ek_hex: str = ""
+    pqc_ct_hex: str = ""
+    pqc_dk_wrapped_hex: str = ""
+    reauth_timeout_secs: u64 = 0u64
+    hidden: bool = false
+    touch_id: bool = true
+}
+
+@derive(Eq, Show, std.Json)
+pub struct PasswordStrength {
+    score: u8
+    label: str
+    feedback: str
+    entropy_bits: u64
+}
+
+pub fn reauth_timeout_label(secs: u64) -> str {
+    if secs == 0u64 { return "Every access" }
+    if secs == 60u64 { return "1 minute" }
+    if secs == 300u64 { return "5 minutes" }
+    if secs == 900u64 { return "15 minutes" }
+    if secs == 3600u64 { return "1 hour" }
+    if secs >= 86400u64 { return "Until app closes" }
+    if secs < 60u64 { return "$secs seconds" }
+    "${secs / 60u64} minutes"
+}
+
+priv fn is_common_weak_password(low: str) -> bool {
+    if low == "password" || low == "password1" || low == "password123" || low == "passw0rd"
+        || low == "123456" || low == "12345678" || low == "123456789" || low == "1234567890"
+        || low == "qwerty" || low == "qwerty123" || low == "abc123" || low == "hunter2"
+        || low == "letmein" || low == "welcome" || low == "admin" || low == "iloveyou"
+        || low == "monkey" || low == "dragon" || low == "master" || low == "vault"
+        || low == "secret" || low == "changeme" {
+        return true
+    }
+    if low.len() <= 12u64 && (low.starts_with("password") || low.starts_with("123456") || low.starts_with("qwerty")) {
+        return true
+    }
+    false
+}
+
+pub fn analyze_password_strength(pw: str) -> PasswordStrength {
+    let n = pw.len()
+    if n == 0u64 {
+        return PasswordStrength {
+            score: 0u8
+            label: "Very Weak"
+            feedback: "Enter a password or generate a random 24-character key"
+            entropy_bits: 0u64
+        }
+    }
+    let has_lower = false
+    let has_upper = false
+    let has_digit = false
+    let has_symbol = false
+    let repeats: u64 = 0u64
+    let seq_runs: u64 = 0u64
+
+    for i in 0u64..n {
+        let b = pw.byte(i)
+        if b >= 97u8 && b <= 122u8 { has_lower = true }
+        else if b >= 65u8 && b <= 90u8 { has_upper = true }
+        else if b >= 48u8 && b <= 57u8 { has_digit = true }
+        else { has_symbol = true }
+
+        if i > 0u64 {
+            let prev = pw.byte(i - 1u64)
+            if b == prev { repeats += 1u64 }
+            if (b > prev && b - prev == 1u8) || (prev > b && prev - b == 1u8) {
+                seq_runs += 1u64
+            }
+        }
+    }
+
+    let pool: u64 = (if has_lower { 26u64 } else { 0u64 })
+        + (if has_upper { 26u64 } else { 0u64 })
+        + (if has_digit { 10u64 } else { 0u64 })
+        + (if has_symbol { 32u64 } else { 0u64 })
+    let classes: u64 = (if has_lower { 1u64 } else { 0u64 })
+        + (if has_upper { 1u64 } else { 0u64 })
+        + (if has_digit { 1u64 } else { 0u64 })
+        + (if has_symbol { 1u64 } else { 0u64 })
+
+    let bits_x10: u64 = if pool >= 94u64 { 65u64 }
+        else if pool >= 70u64 { 62u64 }
+        else if pool >= 62u64 { 59u64 }
+        else if pool >= 52u64 { 57u64 }
+        else if pool >= 36u64 { 51u64 }
+        else if pool >= 26u64 { 47u64 }
+        else { 33u64 }
+
+    let penalty = repeats / 2u64 + seq_runs / 3u64
+    let eff_len = if n > penalty { n - penalty } else { 1u64 }
+    let raw_entropy = (eff_len * bits_x10) / 10u64
+    let low = ascii_lower(pw)
+    let common = is_common_weak_password(low)
+    let entropy_bits = if common && raw_entropy > 18u64 { 18u64 } else { raw_entropy }
+
+    let score: u8 = if common || n < 8u64 || entropy_bits < 28u64 {
+        0u8
+    } else if n < 10u64 || entropy_bits < 45u64 || classes < 2u64 {
+        1u8
+    } else if n < 12u64 || entropy_bits < 64u64 {
+        2u8
+    } else if n < 16u64 || entropy_bits < 90u64 {
+        3u8
+    } else {
+        4u8
+    }
+
+    let label = if score == 0u8 { "Very Weak" }
+        else if score == 1u8 { "Weak" }
+        else if score == 2u8 { "Fair" }
+        else if score == 3u8 { "Strong" }
+        else { "Very Strong" }
+
+    let feedback = if common {
+        "Avoid common passwords or predictable patterns"
+    } else if n < 8u64 {
+        "Use at least 12 characters (minimum 8 recommended)"
+    } else if repeats * 2u64 >= n {
+        "Avoid repeated characters"
+    } else if classes < 2u64 {
+        "Mix uppercase, lowercase, numbers, and symbols"
+    } else if n < 12u64 {
+        "Add more length (12+ characters recommended)"
+    } else if !has_symbol && !has_digit {
+        "Add numbers or symbols to boost entropy"
+    } else if score == 3u8 {
+        "Strong password — 16+ characters reaches maximum margin"
+    } else {
+        "Excellent high-entropy post-quantum vault password"
+    }
+
+    PasswordStrength { score, label, feedback, entropy_bits }
+}
+
+pub fn generate_vault_password() -> str needs { MacBridge } fails { VeinError } {
+    MacBridge.generate_password(24u64)?
+}
+
+pub fn default_vault_path() -> str needs { std.sys.Env } {
+    std.path.join(home_dir(), "Vein Vault")
+}
+
+pub fn vault_manifest_path(dir_path: str) -> str {
+    std.path.join(std.path.normalize(dir_path), ".vein-vault.json")
+}
+
+pub fn is_vault_dir(dir_path: str) -> bool needs { std.sys.Fs } {
+    if dir_path.is_empty() || dir_path.starts_with("vein://") { return false }
+    let mp = vault_manifest_path(dir_path)
+    try { std.sys.Fs.exists(mp)? } catch { _ => false }
+}
+
+pub fn is_inside_vault(path: str, vault_paths: [str]) -> Option<str> {
+    let norm = std.path.normalize(path)
+    for vp in vault_paths {
+        let nv = std.path.normalize(vp)
+        if norm == nv || norm.starts_with("$nv/") {
+            return .Some(nv)
+        }
+    }
+    .None
+}
+
+pub fn read_vault_manifest(dir_path: str) -> VaultManifest needs { std.sys.Fs } fails { VeinError } {
+    let mp = vault_manifest_path(dir_path)
+    let raw = try {
+        std.sys.Fs.read_text(mp)?
+    } catch {
+        std.sys.IoError { kind, path: ep } => fail from_io_error(std.sys.IoError { kind, path: ep })
+        std.Malformed { .. } => fail VeinError.InvalidInput { detail: "Vault manifest is corrupted" }
+    }
+    try {
+        std.json.decode<VaultManifest>(raw)?
+    } catch {
+        _ => fail VeinError.InvalidInput { detail: "Vault manifest is invalid JSON" }
+    }
+}
+
+priv fn vault_keychain_account(dir_path: str) -> str {
+    "vault:${std.path.normalize(dir_path)}"
+}
+
+priv fn split_hex_pair(raw: str, ctx: str) -> (str, str) fails { VeinError } {
+    let t = raw.trim()
+    let sep_idx: Option<u64> = .None
+    for i in 0u64..t.len() {
+        let b = t.byte(i)
+        if b == 9u8 || b == 58u8 || b == 10u8 || b == 124u8 || b == 32u8 {
+            sep_idx = .Some(i)
+            break
+        }
+    }
+    let .Some(idx) = sep_idx else {
+        fail VeinError.Io { detail: "$ctx returned malformed output" }
+    }
+    let left_v: view str = t[0u64..idx]
+    let right_v: view str = t[(idx + 1u64)..t.len()]
+    let left = left_v.to_owned().trim()
+    let right = right_v.to_owned().trim()
+    if left.is_empty() || right.is_empty() {
+        fail VeinError.Io { detail: "$ctx returned incomplete key pair" }
+    }
+    (left, right)
+}
+
+priv fn is_pure_lower_hex(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        let ok = (b >= 48u8 && b <= 57u8) || (b >= 97u8 && b <= 102u8)
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn hex_nibble(b: u8) -> Option<u8> {
+    if b >= 48u8 && b <= 57u8 { return .Some(b - 48u8) }
+    if b >= 97u8 && b <= 102u8 { return .Some(b - 87u8) }
+    if b >= 65u8 && b <= 70u8 { return .Some(b - 55u8) }
+    .None
+}
+
+priv fn xor_lower_hex_nibbles(hex_in: str, pw_key: str, salt_hex: str) -> str {
+    let hex_chars = "0123456789abcdef"
+    let n = hex_in.len()
+    let out = std.bytes.Bytes.with_capacity(n)
+    let blocks = (n + 127u64) / 128u64
+    for blk in 0u64..blocks {
+        let seed = std.bytes.of_str("vein-v2-dk:$pw_key:$salt_hex:$blk")
+        let digest = std.crypto.sha512(seed.view_of())
+        let base = blk * 128u64
+        let limit = if base + 128u64 < n { base + 128u64 } else { n }
+        for i in base..limit {
+            let off = i - base
+            let dbyte = digest[off / 2u64]
+            let ks_nib = if (off & 1u64) == 0u64 { (dbyte >> 4u8) & 15u8 } else { dbyte & 15u8 }
+            let in_nib = hex_nibble(hex_in.byte(i)) ?? 0u8
+            let xored = (in_nib ^ ks_nib) & 15u8
+            out.push_byte(hex_chars.byte(xored.to_u64()))
+        }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn wrap_dk_hex(dk_hex: str, pw_key: str, salt_hex: str) -> str {
+    if is_pure_lower_hex(dk_hex) {
+        return xor_lower_hex_nibbles(dk_hex, pw_key, salt_hex)
+    }
+    let hex_chars = "0123456789abcdef"
+    let n = dk_hex.len()
+    let out = std.bytes.Bytes.with_capacity(n * 2u64 + 4u64)
+    out.push_str("raw:")
+    let blocks = (n + 63u64) / 64u64
+    for blk in 0u64..blocks {
+        let seed = std.bytes.of_str("vein-v2-dk-raw:$pw_key:$salt_hex:$blk")
+        let digest = std.crypto.sha512(seed.view_of())
+        let base = blk * 64u64
+        let limit = if base + 64u64 < n { base + 64u64 } else { n }
+        for i in base..limit {
+            let mb = dk_hex.byte(i) ^ digest[i - base]
+            out.push_byte(hex_chars.byte(((mb >> 4u8) & 15u8).to_u64()))
+            out.push_byte(hex_chars.byte((mb & 15u8).to_u64()))
+        }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn unwrap_dk_hex(wrapped: str, pw_key: str, salt_hex: str) -> str fails { VeinError } {
+    if !wrapped.starts_with("raw:") {
+        return xor_lower_hex_nibbles(wrapped, pw_key, salt_hex)
+    }
+    let body_v: view str = wrapped[4u64..wrapped.len()]
+    let body = body_v.to_owned()
+    if (body.len() % 2u64) != 0u64 {
+        fail VeinError.InvalidInput { detail: "Wrapped decapsulation key is corrupted" }
+    }
+    let n = body.len() / 2u64
+    let out = std.bytes.Bytes.with_capacity(n)
+    let blocks = (n + 63u64) / 64u64
+    for blk in 0u64..blocks {
+        let seed = std.bytes.of_str("vein-v2-dk-raw:$pw_key:$salt_hex:$blk")
+        let digest = std.crypto.sha512(seed.view_of())
+        let base = blk * 64u64
+        let limit = if base + 64u64 < n { base + 64u64 } else { n }
+        for i in base..limit {
+            let hi = hex_nibble(body.byte(i * 2u64)) ?? 0u8
+            let lo = hex_nibble(body.byte(i * 2u64 + 1u64)) ?? 0u8
+            let enc_b = (hi << 4u8) | lo
+            out.push_byte(enc_b ^ digest[i - base])
+        }
+    }
+    try { out.to_str()? } catch { _ => fail VeinError.PermissionDenied { path: "Incorrect Vault password" } }
+}
+
+/// Creates a v2 Post-Quantum Encrypted Vault hybridizing FIPS 203 ML-KEM-1024 with
+/// PBKDF2-HMAC-SHA512, storing the wrapped decapsulation key in `.vein-vault.json` and
+/// registering the master key in macOS Keychain for Touch ID.
+pub fn create_vault(
+    dir_path: str,
+    name: str,
+    password: str,
+    reauth_timeout_secs: u64,
+    hidden: bool
+) -> str needs { std.sys.Fs, MacBridge } fails { VeinError } {
+    let norm = std.path.normalize(dir_path)
+    if password.len() < 4u64 {
+        fail VeinError.InvalidInput { detail: "Vault password must be at least 4 characters" }
+    }
+    try {
+        std.sys.Fs.make_dir_all(norm)?
+    } catch {
+        std.sys.IoError { kind, path: ep } => fail from_io_error(std.sys.IoError { kind, path: ep })
+    }
+    let salt = MacBridge.random_hex(32u64)?
+    let (ek_hex, dk_hex) = split_hex_pair(MacBridge.pqc_keygen()?, "ML-KEM-1024 keygen")?
+    let (ct_hex, ss_hex) = split_hex_pair(MacBridge.pqc_encap(ek_hex)?, "ML-KEM-1024 encap")?
+    let pw_key = MacBridge.pbkdf2_sha512_derive(password, salt)?
+    let wrapped_dk = wrap_dk_hex(dk_hex, pw_key, salt)
+    let master_key = MacBridge.pbkdf2_sha512_derive("${pw_key}:${ss_hex}", salt)?
+    let verifier = MacBridge.pbkdf2_sha512_derive(master_key, salt)?
+    let label = if name.trim().is_empty() { leaf_name(norm) } else { name.trim() }
+    let manifest = VaultManifest {
+        version: 2u64
+        name: label
+        salt_hex: salt
+        verifier_hex: verifier
+        pqc_algorithm: "ML-KEM-1024 + AES-256-CTR + HMAC-SHA512"
+        pqc_ek_hex: ek_hex
+        pqc_ct_hex: ct_hex
+        pqc_dk_wrapped_hex: wrapped_dk
+        reauth_timeout_secs
+        hidden
+        touch_id: true
+    }
+    let json = std.json.encode(manifest)
+    let mp = vault_manifest_path(norm)
+    try {
+        std.sys.Fs.write_atomic(mp, std.bytes.of_str(json))?
+    } catch {
+        std.sys.IoError { kind, path: ep } => fail from_io_error(std.sys.IoError { kind, path: ep })
+    }
+    let _ = MacBridge.keychain_set(vault_keychain_account(norm), master_key)
+    master_key
+}
+
+pub fn unlock_vault_with_password(
+    dir_path: str,
+    password: str
+) -> str needs { std.sys.Fs, MacBridge } fails { VeinError } {
+    let norm = std.path.normalize(dir_path)
+    let m = read_vault_manifest(norm)?
+    if m.version <= 1u64 {
+        let key = MacBridge.pbkdf2_derive(password, m.salt_hex)?
+        let check = MacBridge.pbkdf2_derive(key, m.salt_hex)?
+        if check != m.verifier_hex {
+            fail VeinError.PermissionDenied { path: "Incorrect Vault password" }
+        }
+        let _ = MacBridge.keychain_set(vault_keychain_account(norm), key)
+        return key
+    }
+    if m.pqc_dk_wrapped_hex.is_empty() || m.pqc_ct_hex.is_empty() {
+        fail VeinError.InvalidInput { detail: "Vault v2 manifest is missing ML-KEM-1024 parameters" }
+    }
+    let pw_key = MacBridge.pbkdf2_sha512_derive(password, m.salt_hex)?
+    let dk_hex = unwrap_dk_hex(m.pqc_dk_wrapped_hex, pw_key, m.salt_hex)?
+    let ss_hex = try {
+        MacBridge.pqc_decap(dk_hex, m.pqc_ct_hex)?
+    } catch {
+        _ => fail VeinError.PermissionDenied { path: "Incorrect Vault password" }
+    }
+    let master_key = MacBridge.pbkdf2_sha512_derive("${pw_key}:${ss_hex}", m.salt_hex)?
+    let check = MacBridge.pbkdf2_sha512_derive(master_key, m.salt_hex)?
+    if check != m.verifier_hex {
+        fail VeinError.PermissionDenied { path: "Incorrect Vault password" }
+    }
+    let _ = MacBridge.keychain_set(vault_keychain_account(norm), master_key)
+    master_key
+}
+
+pub fn unlock_vault_with_touch_id(
+    dir_path: str
+) -> str needs { std.sys.Fs, MacBridge } fails { VeinError } {
+    let norm = std.path.normalize(dir_path)
+    let m = read_vault_manifest(norm)?
+    let ok = MacBridge.authenticate_biometrics("Unlock Encrypted Vault '${m.name}'")
+    if !ok {
+        fail VeinError.PermissionDenied { path: "Touch ID authentication cancelled or failed" }
+    }
+    let stored = MacBridge.keychain_get(vault_keychain_account(norm))
+    if stored.is_empty() {
+        fail VeinError.PermissionDenied { path: "Enter Vault password once to link Touch ID" }
+    }
+    let check = if m.version >= 2u64 {
+        MacBridge.pbkdf2_sha512_derive(stored, m.salt_hex)?
+    } else {
+        MacBridge.pbkdf2_derive(stored, m.salt_hex)?
+    }
+    if check != m.verifier_hex {
+        fail VeinError.PermissionDenied { path: "Stored Vault key mismatch — enter password" }
+    }
+    stored
+}
+
+pub fn update_vault_settings(
+    dir_path: str,
+    reauth_timeout_secs: u64,
+    hidden: bool
+) needs { std.sys.Fs } fails { VeinError } {
+    let norm = std.path.normalize(dir_path)
+    let m = read_vault_manifest(norm)?
+    m.reauth_timeout_secs = reauth_timeout_secs
+    m.hidden = hidden
+    let json = std.json.encode(m)
+    let mp = vault_manifest_path(norm)
+    try {
+        std.sys.Fs.write_atomic(mp, std.bytes.of_str(json))?
+    } catch {
+        std.sys.IoError { kind, path: ep } => fail from_io_error(std.sys.IoError { kind, path: ep })
+    }
+}
+
+pub fn vault_display_name(raw_name: str) -> str {
+    if raw_name.ends_with(".veinenc") && raw_name.len() > 8u64 {
+        let cut = raw_name.len() - 8u64
+        let v: view str = raw_name[0u64..cut]
+        return v.to_owned()
+    }
+    raw_name.clone()
+}
+
+pub fn is_vault_encrypted_file(path: str) -> bool {
+    path.ends_with(".veinenc")
+}
+
+/// Encrypts `src_path` into `vault_dir` using AES-256-CTR + HMAC-SHA512 (v2) as `<name>.veinenc`.
+pub fn encrypt_file_into_vault(
+    src_path: str,
+    vault_dir: str,
+    key_hex: str,
+    remove_source: bool
+) -> str needs { std.sys.Fs, MacBridge } fails { VeinError } {
+    let src = std.path.normalize(src_path)
+    let vdir = std.path.normalize(vault_dir)
+    let st = try {
+        std.sys.Fs.lstat(src)?
+    } catch {
+        std.sys.IoError { kind, path: ep } => fail from_io_error(std.sys.IoError { kind, path: ep })
+    }
+    if st.kind == std.sys.FileKind.Dir {
+        fail VeinError.Unsupported { detail: "Encrypt individual files into Vault (folders coming soon)" }
+    }
+    let name = leaf_name(src)
+    let enc_name = if name.ends_with(".veinenc") { name.clone() } else { "$name.veinenc" }
+    let dst = make_unique_path(std.path.join(vdir, enc_name))?
+    MacBridge.vault_encrypt_file_v2(src, dst, key_hex)?
+    if remove_source {
+        let _ = try { std.sys.Fs.remove(src)? } catch { _ => () }
+    }
+    dst
+}
+
+/// Decrypts an encrypted `.veinenc` file to `dst_path` (v2 AES-256-CTR + HMAC-SHA512, with v1 fallback).
+pub fn decrypt_vault_file(
+    enc_path: str,
+    dst_path: str,
+    key_hex: str
+) -> str needs { std.sys.Fs, MacBridge } fails { VeinError } {
+    let src = std.path.normalize(enc_path)
+    let dst = make_unique_path(std.path.normalize(dst_path))?
+    try {
+        MacBridge.vault_decrypt_file_v2(src, dst, key_hex)?
+    } catch {
+        err_v2 => {
+            try {
+                MacBridge.vault_decrypt_file(src, dst, key_hex)?
+            } catch {
+                _ => fail err_v2
+            }
+        }
+    }
+    dst
+}

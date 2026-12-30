@@ -1,4 +1,38 @@
-.DS_Store
+# Blood toolchain & build output
 .blood/
-.scratch/
+dist/
+build/
 target/
+
+# Direct binaries & macOS app bundles
+/veind
+/vein
+/vein-app
+*.app/
+*.icns
+*.iconset/
+
+# C / Objective-C intermediates & debug symbols
+*.o
+*.a
+*.dylib
+*.dSYM/
+
+# macOS Finder & filesystem artifacts
+.DS_Store
+._*
+.Spotlight-V100
+.Trashes
+
+# Editor & IDE files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Logs, environment & temporary files
+*.log
+*.tmp
+.env
+.env.*

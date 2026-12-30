@@ -1,0 +1,604 @@
+namespace vein.app
+
+/// Settings modal: Title Case rail, hairline-separated flat rows, gutter-safe scroll body.
+pub fn draw_settings_modal(st: AppState, tab: SettingsTab, p: Palette, bw: f32, mut v: ui.View<Msg>) {
+    let g = st.has_geist
+    let reduced = st.engine.config.view.reduced_motion
+    let card_st = v.style(ui.Style {
+        bg: .Some(p.overlay_bg)
+        border: .Some(p.border_strong)
+        border_w: bw
+        radius: R_LG
+    })
+    let rail_st = v.style(ui.Style { pad: ui.Insets { left: SP_5, top: SP_6, right: SP_5, bottom: SP_5 } })
+    let hair_st = v.style(ui.Style { bg: .Some(p.hairline) })
+    let sec_st = v.style(ui.Style {
+        color: .Some(p.ink_subtle)
+        font: ui_font(11.5, 1u8, g)
+        pad: ui.Insets { left: SP_4, top: SP_4, right: 0.0, bottom: SP_2 }
+    })
+    let title_st = v.style(ui.Style { color: .Some(p.ink), font: ui_font(15.0, 2u8, g), pad: ui.Insets.xy(0.0, 0.0) })
+    let hdr_st = v.style(ui.Style { pad: ui.Insets { left: SP_7, top: SP_5, right: SP_5, bottom: SP_5 } })
+    let content_pad = ui.Insets { left: SP_7, top: 4.0, right: scroll_gutter(st) + 6.0, bottom: 16.0 }
+
+    v.row("set_card", ui.Box { w: .Fixed { pt: 780.0 }, h: .Fixed { pt: 560.0 }, style: card_st }) { mut v =>
+        v.col("set_rail", ui.Box { w: .Fixed { pt: 200.0 }, h: .Fill, gap: SP_1, style: rail_st }) { mut v =>
+            v.text("set_sec_ws", "Workspace", sec_st)
+            draw_set_nav(mut v, "sn_app", "paintpalette", "Appearance", SettingsTab.Appearance, tab, st, p)
+            draw_set_nav(mut v, "sn_views", "list.bullet", "Views", SettingsTab.Views, tab, st, p)
+            draw_set_nav(mut v, "sn_cols", "tablecells", "Columns", SettingsTab.Columns, tab, st, p)
+            draw_set_nav(mut v, "sn_dev", "terminal", "Apps & Archives", SettingsTab.Developer, tab, st, p)
+            v.text("set_sec_sys", "System", sec_st)
+            draw_set_nav(mut v, "sn_priv", "lock", "Privacy", SettingsTab.Privacy, tab, st, p)
+            draw_set_nav(mut v, "sn_perm", "checkmark.shield", "Permissions", SettingsTab.Permissions, tab, st, p)
+        }
+        v.spacer_styled("set_vdiv", .Fixed { pt: 1.0 }, .Fill, hair_st)
+        v.col("set_right", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.row("set_hdr", ui.Box { w: .Fill, h: .Hug, align: .Center, style: hdr_st }) { mut v =>
+                v.text("set_title", settings_tab_title(tab), title_st)
+                v.spacer("set_hdr_sp", .Fill, .Fixed { pt: 1.0 })
+                draw_close_icon_btn(mut v, "set_close", "Close Settings", g, p, Msg.CloseModal)
+            }
+            v.spacer_styled("set_hdr_div", .Fill, .Fixed { pt: 1.0 }, hair_st)
+            v.stack("set_sc_wrap", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.scroll("set_content", ui.Box { w: .Fill, h: .Fill, pad: content_pad }) { mut v =>
+                    match tab {
+                        SettingsTab.Appearance => draw_set_appearance(st, p, mut v)
+                        SettingsTab.Views => draw_set_views(st, p, mut v)
+                        SettingsTab.Columns => draw_set_columns(st, p, mut v)
+                        SettingsTab.Developer => draw_set_developer(st, p, mut v)
+                        SettingsTab.Privacy => draw_set_privacy(st, p, mut v)
+                        SettingsTab.Permissions => draw_set_permissions(st, p, mut v)
+                    }
+                }
+                let set_h = if tab == SettingsTab.Appearance { 1020.0 } else { 680.0 }
+                draw_scroll_fades(mut v, "set_fade", p.overlay_bg, st.scroll_set_y, st.scroll_set_vh, set_h, 24.0, reduced)
+                draw_overlay_scrollbar(mut v, "sb_set", "settings", st.scroll_set_y, st.scroll_set_vh, set_h, st, p)
+            }
+        }
+    }
+    consume_modal_card_clicks(mut v)
+}
+
+priv fn settings_tab_title(tab: SettingsTab) -> str {
+    match tab {
+        SettingsTab.Appearance => "Appearance"
+        SettingsTab.Views => "Views"
+        SettingsTab.Columns => "Columns"
+        SettingsTab.Developer => "Apps & Archives"
+        SettingsTab.Privacy => "Privacy"
+        SettingsTab.Permissions => "Permissions"
+    }
+}
+
+priv fn draw_set_nav(
+    mut v: ui.View<Msg>,
+    key: str,
+    icon: str,
+    label: str,
+    target: SettingsTab,
+    cur: SettingsTab,
+    st: AppState,
+    p: Palette
+) {
+    let active = target == cur
+    let reduced = st.engine.config.view.reduced_motion
+    let row_st = v.style(ui.Style {
+        bg: .Some(if active { p.surface_active } else { ui.Color.clear() })
+        hover_bg: .Some(if active { p.surface_active } else { p.surface_hover })
+        radius: R_SM
+        transition: motion_tr(reduced, M_HOVER, true)
+        pad: ui.Insets.xy(8.0, 0.0)
+    })
+    let txt = v.style(ui.Style {
+        color: .Some(if active { p.ink } else { p.ink_muted })
+        font: ui_font(13.0, if active { 1u8 } else { 0u8 }, st.has_geist)
+    })
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, gap: SP_4, align: .Center, style: row_st }) { mut v =>
+        v.on_click(Msg.SelectSettingsTab { tab: target })
+        v.describe(if active { ui.SELECTED | ui.SELECTABLE } else { ui.SELECTABLE }, label)
+        v.system_symbol("${key}_i", icon, 13.0, 12.5, if active { 2u8 } else { 1u8 }, ui.IconTint.Color { color: if active { p.ink } else { p.ink_subtle } })
+        v.text("${key}_t", label, txt)
+    }
+}
+
+/// Flat setting row head: title + optional description, followed by a hairline above.
+priv fn draw_set_head(mut v: ui.View<Msg>, key: str, title: str, desc: str, st: AppState, p: Palette) {
+    let g = st.has_geist
+    let t = v.style(ui.Style { color: .Some(p.ink), font: ui_font(13.0, 1u8, g) })
+    let d = v.style(ui.Style { color: .Some(p.ink_subtle), font: ui_font(12.0, 0u8, g) })
+    v.col("${key}_h", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+        v.text("${key}_ht", title, t)
+        if !desc.is_empty() { v.text("${key}_hd", desc, d) }
+    }
+}
+
+priv fn draw_set_hair(mut v: ui.View<Msg>, key: str, p: Palette) {
+    let h = v.style(ui.Style { bg: .Some(p.hairline) })
+    v.spacer_styled(key, .Fill, .Fixed { pt: 1.0 }, h)
+}
+
+priv fn draw_set_section(mut v: ui.View<Msg>, key: str, label: str, st: AppState, p: Palette) {
+    let s = v.style(ui.Style {
+        color: .Some(p.ink_muted)
+        font: ui_font(12.0, 2u8, st.has_geist)
+        pad: ui.Insets { left: 0.0, top: SP_6, right: 0.0, bottom: SP_3 }
+    })
+    v.text(key, label, s)
+}
+
+priv fn draw_switch(mut v: ui.View<Msg>, key: str, on: bool, st: AppState, p: Palette, move msg: Msg) {
+    let reduced = st.engine.config.view.reduced_motion
+    let tr = motion_tr(reduced, M_SWITCH, true)
+    let track = v.style(ui.Style {
+        bg: .Some(if on { p.accent } else { p.surface_active })
+        corners: ui.CornerShape.Capsule
+        transition: tr
+        pad: ui.Insets.xy(2.0, 2.0)
+    })
+    let knob = v.style(ui.Style {
+        bg: .Some(if on { p.accent_ink } else { p.ink_muted })
+        corners: ui.CornerShape.Capsule
+        transition: tr
+    })
+    v.row(key, ui.Box { w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 20.0 }, align: .Center, justify: if on { .End } else { .Start }, style: track }) { mut v =>
+        v.on_click(move msg)
+        v.describe(if on { ui.SELECTED | ui.SELECTABLE } else { ui.SELECTABLE }, "Toggle")
+        v.rect("${key}_k", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, style: knob })
+    }
+}
+
+priv fn draw_toggle_row(mut v: ui.View<Msg>, key: str, title: str, desc: str, on: bool, st: AppState, p: Palette, move msg: Msg) {
+    let rs = v.style(ui.Style { pad: ui.Insets.xy(0.0, 10.0) })
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: SP_6, align: .Center, style: rs }) { mut v =>
+        draw_set_head(mut v, key, title, desc, st, p)
+        v.spacer("${key}_sp", .Fill, .Fixed { pt: 1.0 })
+        draw_switch(mut v, "${key}_sw", on, st, p, move msg)
+    }
+    draw_set_hair(mut v, "${key}_hr", p)
+}
+
+priv fn draw_set_appearance(st: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let rs = v.style(ui.Style { pad: ui.Insets.xy(0.0, 10.0) })
+    let g = st.has_geist
+    let prefs = current_view_prefs(st)
+    let active_id = if st.engine.config.theme_preset.is_empty() { vein.core.theme_mode_to_preset_id(prefs.theme) } else { st.engine.config.theme_preset.clone() }
+    let presets = vein.core.builtin_theme_presets()
+    let grid_pad = v.style(ui.Style { pad: ui.Insets.xy(4.0, 4.0) })
+    draw_set_section(mut v, "ap_s_theme", "Built-in Themes", st, p)
+    v.col("th_grid", ui.Box { w: .Fill, h: .Hug, gap: SP_5, style: grid_pad }) { mut v =>
+        let rows = (presets.len() + 2u64) / 3u64
+        for r in 0u64..rows {
+            v.row("th_row_$r", ui.Box { w: .Fill, h: .Hug, gap: SP_5 }) { mut v =>
+                for c in 0u64..3u64 {
+                    let i = r * 3u64 + c
+                    if i < presets.len() {
+                        let info = presets[i].clone()
+                        let pal = palette_for_preset(info.id.clone(), prefs.theme, st.custom_themes.view_of())
+                        draw_theme_card(mut v, "th_$i", info.name.clone(), pal, active_id == info.id, st, p, Msg.SetThemePreset { preset_id: info.id.clone() })
+                    } else {
+                        v.spacer("th_fill_$i", .Fill, .Fixed { pt: 1.0 })
+                    }
+                }
+            }
+        }
+    }
+    draw_set_section(mut v, "ap_s_cust", "Custom Themes", st, p)
+    let dim = v.style(ui.Style { color: .Some(p.ink_subtle), font: ui_font(12.0, 0u8, g) })
+    v.text("ct_desc", "Drop JSON themes into ~/.config/vein/themes/", dim)
+    v.row("ct_act", ui.Box { w: .Fill, h: .Hug, gap: SP_3, align: .Center, style: rs }) { mut v =>
+        draw_compact_btn(mut v, "ct_open", "Open Themes Folder", false, g, p, Msg.OpenThemesFolder)
+        draw_compact_btn(mut v, "ct_export", "Export Theme Template", false, g, p, Msg.ExportThemeTemplate)
+        draw_compact_btn(mut v, "ct_reload", "Reload", false, g, p, Msg.ReloadCustomThemes)
+    }
+    if !st.custom_themes.is_empty() {
+        let cts = st.custom_themes.view_of()
+        v.col("ct_grid", ui.Box { w: .Fill, h: .Hug, gap: SP_5, style: grid_pad }) { mut v =>
+            let crows = (cts.len() + 2u64) / 3u64
+            for r in 0u64..crows {
+                v.row("ct_row_$r", ui.Box { w: .Fill, h: .Hug, gap: SP_5 }) { mut v =>
+                    for c in 0u64..3u64 {
+                        let i = r * 3u64 + c
+                        if i < cts.len() {
+                            let spec = cts[i].clone()
+                            let pal = palette_from_custom(spec.clone())
+                            draw_theme_card(mut v, "ct_$i", spec.name.clone(), pal, active_id == spec.id, st, p, Msg.SetThemePreset { preset_id: spec.id.clone() })
+                        } else {
+                            v.spacer("ct_fill_$i", .Fill, .Fixed { pt: 1.0 })
+                        }
+                    }
+                }
+            }
+        }
+    }
+    draw_set_hair(mut v, "ct_hr", p)
+    draw_set_section(mut v, "ap_s_icon", "File Icon Theme", st, p)
+    v.text("ic_desc", "Choose between restrained monochrome icons, vivid category colors, or colored language/document badges.", dim)
+    v.row("ap_icon", ui.Box { w: .Fill, h: .Hug, gap: SP_3, style: rs }) { mut v =>
+        let its = [vein.core.IconTheme.Monochrome, vein.core.IconTheme.Vivid, vein.core.IconTheme.BrandBadges]
+        let ils = ["Monochrome", "Vivid Colors", "Brand Badges"]
+        let cur_it = st.engine.config.view.icon_theme
+        for i in 0u64..its.len() {
+            draw_pill(mut v, "ap_icon_$i", ils[i].clone(), cur_it == its[i], g, p, 1.0, Msg.SetIconTheme { theme: its[i] })
+        }
+    }
+    draw_set_hair(mut v, "ap_icon_hr", p)
+    draw_set_section(mut v, "ap_s_den", "Row & Card Spacing", st, p)
+    v.row("ap_den", ui.Box { w: .Fill, h: .Hug, gap: SP_3, style: rs }) { mut v =>
+        let ds = [vein.core.Density.Compact, vein.core.Density.Balanced, vein.core.Density.Spacious, vein.core.Density.Touch]
+        for i in 0u64..ds.len() {
+            draw_pill(mut v, "ap_den_$i", density_label(ds[i]), prefs.density == ds[i], g, p, 1.0, Msg.SetDensity { density: ds[i] })
+        }
+    }
+    draw_set_hair(mut v, "ap_den_hr", p)
+    draw_set_section(mut v, "ap_s_sb", "Overlay Scrollbars", st, p)
+    v.row("ap_sb", ui.Box { w: .Fill, h: .Hug, gap: SP_3, style: rs }) { mut v =>
+        let ms = [vein.core.ScrollbarMode.Auto, vein.core.ScrollbarMode.Always, vein.core.ScrollbarMode.Hidden]
+        let ls = ["Auto", "Always", "Hidden"]
+        for i in 0u64..ms.len() {
+            draw_pill(mut v, "ap_sb_$i", ls[i].clone(), prefs.scrollbar_mode == ms[i], g, p, 1.0, Msg.SetScrollbarMode { mode: ms[i] })
+        }
+    }
+}
+
+priv fn draw_theme_card(mut v: ui.View<Msg>, key: str, label: str, pal: Palette, active: bool, st: AppState, p: Palette, move msg: Msg) {
+    let g = st.has_geist
+    let reduced = st.engine.config.view.reduced_motion
+    let card_st = v.style(ui.Style {
+        hover_bg: .Some(p.surface_hover)
+        radius: R_MD
+        pad: ui.Insets.xy(4.0, 4.0)
+        transition: motion_tr(reduced, M_HOVER, true)
+    })
+    let frame = v.style(ui.Style {
+        bg: .Some(pal.canvas)
+        border: .Some(if active { p.accent } else { p.hairline })
+        border_w: if active { 1.5 } else { 1.0 }
+        radius: R_SM
+    })
+    let side = v.style(ui.Style { bg: .Some(pal.sidebar) })
+    let bar_a = v.style(ui.Style { bg: .Some(pal.ink_faint), radius: 2.0 })
+    let bar_b = v.style(ui.Style { bg: .Some(pal.accent), radius: 2.0 })
+    let bar_c = v.style(ui.Style { bg: .Some(pal.surface_elevated), radius: 2.0 })
+    let badge = v.style(ui.Style { bg: .Some(p.accent), corners: ui.CornerShape.Capsule })
+    let badge_t = v.style(ui.Style { color: .Some(p.accent_ink), font: ui_font(10.0, 2u8, g) })
+    let wrap = v.style(ui.Style { blocks_input: false, pad: ui.Insets.xy(6.0, 6.0) })
+    let lbl = v.style(ui.Style {
+        color: .Some(if active { p.ink } else { p.ink_muted })
+        font: ui_font(12.5, if active { 1u8 } else { 0u8 }, g)
+    })
+    let body = v.style(ui.Style { pad: ui.Insets.xy(10.0, 10.0) })
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: SP_3, style: card_st }) { mut v =>
+        v.on_click(move msg)
+        v.describe(if active { ui.SELECTED | ui.SELECTABLE } else { ui.SELECTABLE }, "Theme ${label}")
+        v.stack("${key}_pv", ui.Box { w: .Fill, h: .Fixed { pt: 58.0 }, style: frame }) { mut v =>
+            v.row("${key}_pvr", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.rect("${key}_sd", ui.Box { w: .Fixed { pt: 28.0 }, h: .Fill, style: side })
+                v.col("${key}_bd", ui.Box { w: .Fill, h: .Fill, gap: SP_2, style: body }) { mut v =>
+                    v.rect("${key}_b1", ui.Box { w: .Fixed { pt: 52.0 }, h: .Fixed { pt: 5.0 }, style: bar_b })
+                    v.rect("${key}_b2", ui.Box { w: .Fill, h: .Fixed { pt: 5.0 }, style: bar_a })
+                    v.rect("${key}_b3", ui.Box { w: .Fill, h: .Fixed { pt: 5.0 }, style: bar_c })
+                }
+            }
+            if active {
+                v.row("${key}_ckw", ui.Box { w: .Fill, h: .Fill, justify: .End, align: .Start, style: wrap }) { mut v =>
+                    v.row("${key}_ck", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, align: .Center, justify: .Center, style: badge }) { mut v =>
+                        v.text("${key}_ckt", "✓", badge_t)
+                    }
+                }
+            }
+        }
+        v.text("${key}_l", label, lbl)
+    }
+}
+
+priv fn draw_set_views(st: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let rs = v.style(ui.Style { pad: ui.Insets.xy(0.0, 10.0) })
+    let g = st.has_geist
+    let gm = st.has_geist_mono
+    let prefs = current_view_prefs(st)
+    draw_set_section(mut v, "vw_s_mode", "Layout", st, p)
+    v.row("vw_mode", ui.Box { w: .Fill, h: .Hug, gap: SP_3, align: .Center, style: rs }) { mut v =>
+        draw_set_head(mut v, "vw_mode", "Default View Mode", "", st, p)
+        v.spacer("vw_mode_sp", .Fill, .Fixed { pt: 1.0 })
+        draw_pill(mut v, "vw_m_det", "Details", prefs.mode == vein.core.ViewMode.Details, g, p, 1.0, Msg.SetViewMode { mode: vein.core.ViewMode.Details })
+        draw_pill(mut v, "vw_m_gal", "Gallery", prefs.mode == vein.core.ViewMode.Gallery, g, p, 1.0, Msg.SetViewMode { mode: vein.core.ViewMode.Gallery })
+    }
+    draw_set_hair(mut v, "vw_mode_hr", p)
+    v.row("vw_cols", ui.Box { w: .Fill, h: .Hug, gap: SP_3, align: .Center, style: rs }) { mut v =>
+        draw_set_head(mut v, "vw_cols", "Default Gallery Columns", "", st, p)
+        v.spacer("vw_cols_sp", .Fill, .Fixed { pt: 1.0 })
+        for n in 2u8..=8u8 {
+            draw_pill(mut v, "vw_c_$n", "$n", prefs.gallery_columns == n, g, p, 1.0, Msg.SetGalleryColumns { cols: n })
+        }
+    }
+    draw_set_hair(mut v, "vw_cols_hr", p)
+
+    draw_set_section(mut v, "vw_s_date", "Date & Time", st, p)
+    let fmts = [
+        vein.core.DateFormat.Relative, vein.core.DateFormat.MediumDMY, vein.core.DateFormat.MediumMDY,
+        vein.core.DateFormat.NumericDMY, vein.core.DateFormat.NumericMDY, vein.core.DateFormat.ISO
+    ]
+    let names = ["Relative", "Medium (D M Y)", "Medium (M D Y)", "Numeric (D/M/Y)", "Numeric (M/D/Y)", "ISO 8601"]
+    for i in 0u64..fmts.len() {
+        let active = prefs.date_format == fmts[i]
+        let ex = vein.core.format_date(st.now_ns, st.now_ns, fmts[i], prefs.clock_format, prefs.use_relative_recent, vein.core.DateContext.List)
+        let row_st = v.style(ui.Style {
+            hover_bg: .Some(p.surface_hover)
+            radius: R_SM
+            pad: ui.Insets.xy(4.0, 8.0)
+        })
+        let nm = v.style(ui.Style { color: .Some(if active { p.ink } else { p.ink_muted }), font: ui_font(13.0, if active { 1u8 } else { 0u8 }, g) })
+        let exs = v.style(ui.Style { color: .Some(p.ink_subtle), font: mono_font(12.0, false, gm) })
+        let chk = v.style(ui.Style { color: .Some(p.accent), font: ui_font(13.0, 2u8, g) })
+        v.row("df_$i", ui.Box { w: .Fill, h: .Hug, gap: SP_5, align: .Center, style: row_st }) { mut v =>
+            v.on_click(Msg.SetDateFormat { fmt: fmts[i] })
+            v.describe(if active { ui.SELECTED | ui.SELECTABLE } else { ui.SELECTABLE }, names[i].clone())
+            v.row("df_${i}_c", ui.Box { w: .Fixed { pt: 16.0 }, h: .Hug }) { mut v =>
+                if active { v.text("df_${i}_ck", "✓", chk) }
+            }
+            v.text("df_${i}_n", names[i].clone(), nm)
+            v.spacer("df_${i}_sp", .Fill, .Fixed { pt: 1.0 })
+            v.text("df_${i}_ex", ex, exs)
+        }
+    }
+    draw_set_hair(mut v, "df_hr", p)
+    v.row("clk", ui.Box { w: .Fill, h: .Hug, gap: SP_3, align: .Center, style: rs }) { mut v =>
+        draw_set_head(mut v, "clk", "Clock", "", st, p)
+        v.spacer("clk_sp", .Fill, .Fixed { pt: 1.0 })
+        let cs = [vein.core.ClockFormat.System, vein.core.ClockFormat.Hour24, vein.core.ClockFormat.Hour12]
+        let ls = ["System", "24h", "12h"]
+        for i in 0u64..cs.len() {
+            draw_pill(mut v, "clk_$i", ls[i].clone(), prefs.clock_format == cs[i], g, p, 1.0, Msg.SetClockFormat { clk: cs[i] })
+        }
+    }
+    draw_set_hair(mut v, "clk_hr", p)
+    draw_toggle_row(mut v, "rel", "Use relative dates for recent items", "Lists and Home show \"2 min ago\"; the inspector stays absolute.", prefs.use_relative_recent, st, p, Msg.ToggleRelativeRecent)
+
+    draw_set_section(mut v, "vw_s_beh", "Behavior", st, p)
+    draw_toggle_row(mut v, "ag", "Auto-Gallery", "Switch to Gallery in folders full of media.", prefs.auto_gallery_media, st, p, Msg.ToggleAutoGallery)
+    draw_toggle_row(mut v, "ff", "Folders First", "List folders before files.", prefs.folders_first, st, p, Msg.ToggleFoldersFirst)
+    draw_toggle_row(mut v, "sh", "Show Hidden", "Show files that start with a dot.", prefs.show_hidden, st, p, Msg.ToggleHidden)
+    draw_toggle_row(mut v, "se", "Exact Byte Counts", "Show 1,234,567 bytes instead of 1.2 MB.", prefs.size_exact, st, p, Msg.ToggleSizeExact)
+
+    draw_set_section(mut v, "vw_s_pins", "Pinned Folder Overrides", st, p)
+    let pins = st.engine.config.folder_pins
+    let dim = v.style(ui.Style { color: .Some(p.ink_subtle), font: ui_font(12.0, 0u8, g), pad: ui.Insets.xy(0.0, 8.0) })
+    if pins.is_empty() {
+        v.text("pin_none", "No folders pinned. Pin a folder to keep its own view, density and sort.", dim)
+    }
+    for i in 0u64..pins.len() {
+        let pn = v.style(ui.Style { color: .Some(p.ink), font: ui_font(12.5, 0u8, g) })
+        v.row("pin_$i", ui.Box { w: .Fill, h: .Hug, gap: SP_5, align: .Center, style: rs }) { mut v =>
+            v.text("pin_${i}_p", truncate_label(pins[i].path.clone(), 52u64), pn)
+            v.spacer("pin_${i}_sp", .Fill, .Fixed { pt: 1.0 })
+            draw_compact_btn(mut v, "pin_${i}_x", "Unpin", false, g, p, Msg.UnpinPath { path: pins[i].path.clone() })
+        }
+        draw_set_hair(mut v, "pin_${i}_hr", p)
+    }
+}
+
+priv fn draw_set_columns(st: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let rs = v.style(ui.Style { pad: ui.Insets.xy(0.0, 10.0) })
+    let prefs = current_view_prefs(st)
+    draw_set_section(mut v, "cl_s", "Visible Columns", st, p)
+    draw_toggle_row(mut v, "cl_git", "Git", "Status badge for tracked files.", prefs.col_git, st, p, Msg.ToggleColumn { col: "git" })
+    draw_toggle_row(mut v, "cl_kind", "Kind", "File type label.", prefs.col_kind, st, p, Msg.ToggleColumn { col: "kind" })
+    draw_toggle_row(mut v, "cl_ext", "Extension", "File extension.", prefs.col_ext, st, p, Msg.ToggleColumn { col: "ext" })
+    draw_toggle_row(mut v, "cl_owner", "Owner", "Owning user of the item.", prefs.col_owner, st, p, Msg.ToggleColumn { col: "owner" })
+    draw_toggle_row(mut v, "cl_perm", "Permissions", "POSIX mode, such as rwxr-xr-x.", prefs.col_permissions, st, p, Msg.ToggleColumn { col: "permissions" })
+    let g = st.has_geist
+    let pfmts = [vein.core.PermissionFormat.Human, vein.core.PermissionFormat.Symbolic, vein.core.PermissionFormat.Octal]
+    let cur_pf = st.engine.config.view.permission_format
+    v.col("cl_pf", ui.Box { w: .Fill, h: .Hug, gap: SP_4, style: rs }) { mut v =>
+        draw_set_head(mut v, "cl_pf", "Permissions Format", "How the Permissions column is shown.", st, p)
+        v.row("cl_pf_o", ui.Box { w: .Fill, h: .Hug, gap: SP_3 }) { mut v =>
+            for i in 0u64..pfmts.len() {
+                draw_pill(mut v, "cl_pf_$i", vein.core.permission_format_label(pfmts[i]), cur_pf == pfmts[i], g, p, 1.0, Msg.SetPermissionFormat { fmt: pfmts[i] })
+            }
+        }
+    }
+    draw_set_hair(mut v, "cl_pf_hr", p)
+    draw_toggle_row(mut v, "cl_size", "Size", "Item size.", prefs.col_size, st, p, Msg.ToggleColumn { col: "size" })
+    draw_toggle_row(mut v, "cl_cre", "Created", "Creation date.", prefs.col_created, st, p, Msg.ToggleColumn { col: "created" })
+    draw_toggle_row(mut v, "cl_mod", "Modified", "Last modified date.", prefs.col_modified, st, p, Msg.ToggleColumn { col: "modified" })
+}
+
+priv fn draw_set_developer(st: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let rs = v.style(ui.Style { pad: ui.Insets.xy(0.0, 10.0) })
+    let g = st.has_geist
+    let apps = st.engine.config.apps
+    draw_set_section(mut v, "dv_s", "Default Apps", st, p)
+    let terms = ["Ghostty", "Terminal", "iTerm", "Warp"]
+    let editors = ["Visual Studio Code", "Zed", "Cursor", "TextEdit"]
+    let agents = ["T3 Code (Nightly)", "T3 Code", "Cursor", "Claude"]
+    v.col("dv_term", ui.Box { w: .Fill, h: .Hug, gap: SP_4, style: rs }) { mut v =>
+        draw_set_head(mut v, "dv_term", "Terminal", "Opened by Open in Terminal.", st, p)
+        v.row("dv_term_o", ui.Box { w: .Fill, h: .Hug, gap: SP_3 }) { mut v =>
+            for i in 0u64..terms.len() {
+                draw_pill(mut v, "dv_t_$i", terms[i].clone(), apps.terminal == terms[i], g, p, 1.0, Msg.SetTerminalApp { app: terms[i].clone() })
+            }
+        }
+    }
+    draw_set_hair(mut v, "dv_term_hr", p)
+    v.col("dv_ed", ui.Box { w: .Fill, h: .Hug, gap: SP_4, style: rs }) { mut v =>
+        draw_set_head(mut v, "dv_ed", "Code Editor", "Opened by Open in Editor.", st, p)
+        v.row("dv_ed_o", ui.Box { w: .Fill, h: .Hug, gap: SP_3 }) { mut v =>
+            for i in 0u64..editors.len() {
+                draw_pill(mut v, "dv_e_$i", editors[i].clone(), apps.editor == editors[i], g, p, 1.0, Msg.SetEditorApp { app: editors[i].clone() })
+            }
+        }
+    }
+    draw_set_hair(mut v, "dv_ed_hr", p)
+    v.col("dv_ag", ui.Box { w: .Fill, h: .Hug, gap: SP_4, style: rs }) { mut v =>
+        draw_set_head(mut v, "dv_ag", "Coding Agent", "Opened by Open in Coding Agent.", st, p)
+        v.row("dv_ag_o", ui.Box { w: .Fill, h: .Hug, gap: SP_3 }) { mut v =>
+            for i in 0u64..agents.len() {
+                draw_pill(mut v, "dv_a_$i", agents[i].clone(), apps.code_agent == agents[i], g, p, 1.0, Msg.SetCodeAgentApp { app: agents[i].clone() })
+            }
+        }
+    }
+
+    draw_set_section(mut v, "dv_s_arc", "Archives", st, p)
+    let acts = [
+        vein.core.ArchiveDefaultAction.Browse, vein.core.ArchiveDefaultAction.ExtractFolderKeep,
+        vein.core.ArchiveDefaultAction.ExtractFolderDelete, vein.core.ArchiveDefaultAction.ExtractHereKeep,
+        vein.core.ArchiveDefaultAction.ExtractHereDelete, vein.core.ArchiveDefaultAction.AskEveryTime
+    ]
+    let act_lbl = ["Browse Inside", "Folder (Keep)", "Folder (Delete)", "Here (Keep)", "Here (Delete)", "Ask Every Time"]
+    let cur_act = st.engine.config.archive_default_action
+    v.col("dv_arc", ui.Box { w: .Fill, h: .Hug, gap: SP_4, style: rs }) { mut v =>
+        draw_set_head(mut v, "dv_arc", "When opening an archive", "", st, p)
+        for r in 0u64..2u64 {
+            v.row("dv_arc_r$r", ui.Box { w: .Fill, h: .Hug, gap: SP_3 }) { mut v =>
+                for c in 0u64..3u64 {
+                    let i = r * 3u64 + c
+                    draw_pill(mut v, "dv_arc_$i", act_lbl[i].clone(), cur_act == acts[i], g, p, 1.0, Msg.SetArchiveDefaultAction { action: acts[i] })
+                }
+            }
+        }
+    }
+    draw_set_hair(mut v, "dv_arc_hr", p)
+
+    draw_set_section(mut v, "dv_s_def", "Default Applications", st, p)
+    let dim = v.style(ui.Style { color: .Some(p.ink_subtle), font: ui_font(12.0, 0u8, g), pad: ui.Insets.xy(0.0, 8.0) })
+    let sub = v.style(ui.Style { color: .Some(p.ink_muted), font: ui_font(12.0, 2u8, g), pad: ui.Insets.xy(0.0, 6.0) })
+    let nm = v.style(ui.Style { color: .Some(p.ink), font: ui_font(12.5, 0u8, g) })
+    v.text("dv_ext_h", "File Type Defaults", sub)
+    if apps.extensions.is_empty() {
+        v.text("dv_ext_none", "No file type defaults yet.", dim)
+    }
+    for i in 0u64..apps.extensions.len() {
+        let rule = apps.extensions[i].clone()
+        v.row("dv_x_$i", ui.Box { w: .Fill, h: .Hug, gap: SP_4, align: .Center, style: rs }) { mut v =>
+            v.text("dv_x_${i}_t", ".${rule.ext} → ${rule.app}", nm)
+            v.spacer("dv_x_${i}_sp", .Fill, .Fixed { pt: 1.0 })
+            draw_compact_btn(mut v, "dv_x_${i}_sys", "System Default", false, g, p, Msg.ApplyAppRuleSystemWide { ext: rule.ext.clone(), app: rule.app.clone() })
+            draw_compact_btn(mut v, "dv_x_${i}_rm", "Remove", false, g, p, Msg.RemoveExtAppRule { ext: rule.ext.clone() })
+        }
+        draw_set_hair(mut v, "dv_x_${i}_hr", p)
+    }
+    if !apps.file_rules.is_empty() {
+        v.text("dv_file_h", "Per-File Overrides", sub)
+        for i in 0u64..apps.file_rules.len() {
+            let fr = apps.file_rules[i].clone()
+            v.row("dv_f_$i", ui.Box { w: .Fill, h: .Hug, gap: SP_4, align: .Center, style: rs }) { mut v =>
+                v.text("dv_f_${i}_t", "${truncate_label(vein.core.leaf_name(fr.path.clone()), 36u64)} → ${fr.app}", nm)
+                v.spacer("dv_f_${i}_sp", .Fill, .Fixed { pt: 1.0 })
+                draw_compact_btn(mut v, "dv_f_${i}_rm", "Remove", false, g, p, Msg.RemoveFileAppRule { path: fr.path.clone() })
+            }
+            draw_set_hair(mut v, "dv_f_${i}_hr", p)
+        }
+    }
+    let sess = st.session_app_rules
+    if !sess.is_empty() {
+        v.text("dv_sess_h", "Until Restart (Session Rules)", sub)
+        let sk = sess.keys_view()
+        let n = 0u64
+        for ext in sk {
+            let app = sess.get(ext) ?? ""
+            let e = ext.clone()
+            v.row("dv_s_$n", ui.Box { w: .Fill, h: .Hug, gap: SP_4, align: .Center, style: rs }) { mut v =>
+                v.text("dv_s_${n}_t", ".${e} → ${app}", nm)
+                v.spacer("dv_s_${n}_sp", .Fill, .Fixed { pt: 1.0 })
+                draw_compact_btn(mut v, "dv_s_${n}_rm", "Remove", false, g, p, Msg.RemoveSessionAppRule { ext: e.clone() })
+            }
+            draw_set_hair(mut v, "dv_s_${n}_hr", p)
+            n = n + 1u64
+        }
+    }
+    v.text("dv_cap", "Right-click any file → Open With… to assign a custom app for one time, this session, a single file, or macOS system-wide.", dim)
+}
+
+priv fn draw_set_privacy(st: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let rs = v.style(ui.Style { pad: ui.Insets.xy(0.0, 10.0) })
+    let g = st.has_geist
+    let cfg = st.engine.config
+    draw_set_section(mut v, "pv_s", "Privacy", st, p)
+    draw_toggle_row(mut v, "pv_mode", "Privacy Mode  ⌘⇧P", "Hide personal names and blur vault thumbnails.", cfg.privacy_mode, st, p, Msg.TogglePrivacyMode)
+    draw_set_section(mut v, "pv_s_vault", "Encrypted Vaults", st, p)
+    draw_toggle_row(mut v, "vt_hid", "Show Hidden Vaults", "List vaults you have marked as hidden.", cfg.show_hidden_vaults, st, p, Msg.ToggleShowHiddenVaults)
+    let note = v.style(ui.Style { color: .Some(p.ink_subtle), font: ui_font(12.0, 0u8, g), pad: ui.Insets.xy(0.0, 8.0) })
+    v.text("vt_note", "Post-quantum hybrid encryption (FIPS 203 ML-KEM-1024 + AES-256-CTR + HMAC-SHA512). Touch ID is enabled by default whenever available.", note)
+    draw_set_hair(mut v, "vt_note_hr", p)
+
+    draw_set_section(mut v, "pv_s_pervault", "Per-Vault Configuration", st, p)
+    let shown = 0u64
+    let vkeys = st.vault_manifests.keys_view()
+    for i in 0u64..vkeys.len() {
+        let vp = vkeys[i].clone()
+        if st.vault_manifests.lookup(vp) is .Some(m) {
+            shown = shown + 1u64
+            draw_vault_config_row(mut v, i, vp, m.clone(), st, p)
+        }
+    }
+    if shown == 0u64 {
+        let dim = v.style(ui.Style { color: .Some(p.ink_subtle), font: ui_font(12.0, 0u8, g), pad: ui.Insets.xy(0.0, 8.0) })
+        v.text("vt_none", "No encrypted vaults yet.", dim)
+    }
+    v.row("vt_act", ui.Box { w: .Fill, h: .Hug, gap: SP_4, align: .Center, style: rs }) { mut v =>
+        draw_action_btn(mut v, "vt_new", "+ Create Encrypted Vault", false, g, p, Msg.OpenVaultCreate)
+        draw_action_btn(mut v, "vt_all", "Lock All Vaults", false, g, p, Msg.LockAllVaults)
+    }
+}
+
+priv fn draw_vault_config_row(mut v: ui.View<Msg>, i: u64, vp: str, m: vein.core.VaultManifest, st: AppState, p: Palette) {
+    let g = st.has_geist
+    let rs = v.style(ui.Style { pad: ui.Insets.xy(0.0, 10.0) })
+    let nm = v.style(ui.Style { color: .Some(p.ink), font: ui_font(13.0, 1u8, g) })
+    let pth = v.style(ui.Style { color: .Some(p.ink_subtle), font: ui_font(11.5, 0u8, g) })
+    let badge = v.style(ui.Style { bg: .Some(p.surface_active), radius: R_SM, pad: ui.Insets.xy(6.0, 2.0) })
+    let badge_t = v.style(ui.Style { color: .Some(p.ink_muted), font: ui_font(10.5, 1u8, g) })
+    let lbl = v.style(ui.Style { color: .Some(p.ink_muted), font: ui_font(12.0, 0u8, g) })
+    let secs_opts = [0u64, 60u64, 300u64, 900u64, 3600u64, 999999999u64]
+    let secs_lbl = ["Every access", "1m", "5m", "15m", "1h", "App close"]
+    v.col("vc_$i", ui.Box { w: .Fill, h: .Hug, gap: SP_4, style: rs }) { mut v =>
+        v.row("vc_${i}_top", ui.Box { w: .Fill, h: .Hug, gap: SP_4, align: .Center }) { mut v =>
+            v.col("vc_${i}_nc", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                v.row("vc_${i}_nr", ui.Box { w: .Hug, h: .Hug, gap: SP_3, align: .Center }) { mut v =>
+                    v.text("vc_${i}_n", vein.core.vault_display_name(m.name.clone()), nm)
+                    if m.hidden {
+                        v.row("vc_${i}_bg", ui.Box { w: .Hug, h: .Hug, style: badge }) { mut v =>
+                            v.text("vc_${i}_bgt", "Hidden", badge_t)
+                        }
+                    }
+                }
+                v.text("vc_${i}_p", truncate_label(vp.clone(), 52u64), pth)
+            }
+            draw_compact_btn(mut v, "vc_${i}_hide", if m.hidden { "Unhide" } else { "Hide" }, false, g, p, Msg.ToggleVaultHidden { vault_path: vp.clone() })
+        }
+        v.text("vc_${i}_rl", "Re-auth timeout", lbl)
+        v.row("vc_${i}_ra", ui.Box { w: .Fill, h: .Hug, gap: SP_3 }) { mut v =>
+            for j in 0u64..secs_opts.len() {
+                draw_pill(mut v, "vc_${i}_s_$j", secs_lbl[j].clone(), m.reauth_timeout_secs == secs_opts[j], g, p, 1.0, Msg.SetVaultReauthTimeout { vault_path: vp.clone(), secs: secs_opts[j] })
+            }
+        }
+    }
+    draw_set_hair(mut v, "vc_${i}_hr", p)
+}
+
+priv fn draw_set_permissions(st: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let rs = v.style(ui.Style { pad: ui.Insets.xy(0.0, 10.0) })
+    let g = st.has_geist
+    draw_set_section(mut v, "pm_s", "Protected Locations", st, p)
+    v.row("pm_act", ui.Box { w: .Fill, h: .Hug, gap: SP_4, align: .Center, style: rs }) { mut v =>
+        draw_action_btn(mut v, "pm_open", "Open macOS Privacy Settings", true, g, p, Msg.OpenMacPrivacySettings)
+        draw_action_btn(mut v, "pm_re", "Recheck Access", false, g, p, Msg.RecheckPermissions)
+    }
+    draw_set_hair(mut v, "pm_act_hr", p)
+    let probes = st.permission_probes
+    for i in 0u64..probes.len() {
+        let pr = probes[i].clone()
+        let nm = v.style(ui.Style { color: .Some(p.ink), font: ui_font(13.0, 1u8, g) })
+        let dt = v.style(ui.Style { color: .Some(p.ink_subtle), font: ui_font(12.0, 0u8, g) })
+        let stt = v.style(ui.Style { color: .Some(if pr.granted { p.success } else { p.warn }), font: ui_font(12.0, 1u8, g) })
+        v.row("pm_$i", ui.Box { w: .Fill, h: .Hug, gap: SP_5, align: .Center, style: rs }) { mut v =>
+            v.col("pm_${i}_c", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                v.text("pm_${i}_n", pr.label.clone(), nm)
+                v.text("pm_${i}_d", if pr.detail.is_empty() { pr.path.clone() } else { pr.detail.clone() }, dt)
+            }
+            v.text("pm_${i}_s", if pr.granted { "Allowed" } else { "Not allowed" }, stt)
+        }
+        draw_set_hair(mut v, "pm_${i}_hr", p)
+    }
+}

@@ -1,0 +1,171 @@
+namespace veind
+
+@derive(Eq, Show, std.Json)
+pub struct DaemonInfo {
+    host: str
+    port: u16
+    token: str
+}
+
+@derive(Eq, Show, std.Json)
+pub struct RpcEnvelope {
+    jsonrpc: str = "2.0"
+    id: i64 = 1i64
+    token: str = ""
+    method: str = ""
+    params_raw: str = "{}"
+}
+
+pub fn daemon_info_path() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? "/tmp"
+    std.path.join(std.path.join(home, "Library/Application Support/Vein"), "daemon.json")
+}
+
+pub fn generate_token() -> str needs { std.sys.Random } {
+    let raw = try {
+        std.sys.Random.bytes(24u64)?
+    } catch {
+        std.os.Errno { .. } => return "vein-dev-token"
+    }
+    let hex_chars = "0123456789abcdef"
+    let out = std.bytes.Bytes.with_capacity(48u64)
+    for b in raw {
+        let hi = (b >> 4u8).to_u64()
+        let lo = (b & 15u8).to_u64()
+        out.push_byte(hex_chars.byte(hi))
+        out.push_byte(hex_chars.byte(lo))
+    }
+    out.to_str() ?? "vein-dev-token"
+}
+
+pub fn write_daemon_info(path: str, info: DaemonInfo) needs { std.sys.Fs } fails { vein.core.VeinError } {
+    if vein.core.parent_dir(path) is .Some(dir) {
+        try { std.sys.Fs.make_dir_all(dir)? } catch { std.sys.IoError { kind, path: ep } => fail vein.core.from_io_error(std.sys.IoError { kind, path: ep }) }
+    }
+    let json = std.json.encode(info)
+    try {
+        std.sys.Fs.write_atomic(path, std.bytes.of_str(json))?
+        let fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let _ = try { std.sys.set_file_mode(fd, 384u32)? } catch { std.sys.IoError { .. } => () }
+    } catch {
+        std.sys.IoError { kind, path: ep } => fail vein.core.from_io_error(std.sys.IoError { kind, path: ep })
+    }
+}
+
+priv fn json_escape(s: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(s.len() + 8u64)
+    std.json.push_str_with(mut b, s, std.json.PutStrOptions {})
+    b.to_str() ?? "\"\""
+}
+
+pub fn handle_line(
+    mut eng: vein.core.Engine,
+    expected_token: str,
+    line: str,
+    now_ns: i64
+) -> (str, bool) needs { std.sys.Fs, std.sys.Env, std.sys.Process, vein.core.MacBridge } {
+    let req = try {
+        std.json.decode<RpcEnvelope>(line)?
+    } catch {
+        std.json.Bad { .. } => {
+            return (r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}"#, false)
+        }
+    }
+    if req.token != expected_token {
+        return ("{\"jsonrpc\":\"2.0\",\"id\":${req.id},\"error\":{\"code\":-32001,\"message\":\"Unauthorized\"}}", false)
+    }
+    if req.method == "veind.shutdown" {
+        return ("{\"jsonrpc\":\"2.0\",\"id\":${req.id},\"result\":{\"ok\":true,\"detail\":\"shutting down\"}}", true)
+    }
+    let result_json = try {
+        vein.core.dispatch_rpc(mut eng, req.method, req.params_raw, now_ns)?
+    } catch {
+        err => {
+            let msg = json_escape(vein.core.error_message(err))
+            return ("{\"jsonrpc\":\"2.0\",\"id\":${req.id},\"error\":{\"code\":-32000,\"message\":$msg}}", false)
+        }
+    }
+    ("{\"jsonrpc\":\"2.0\",\"id\":${req.id},\"result\":$result_json}", false)
+}
+
+priv fn read_line_from_fd(fd: std.os.Fd) -> str needs { std.sys.Net } {
+    let acc = std.bytes.Bytes.with_capacity(1024u64)
+    let chunk = std.bytes.Bytes.with_capacity(1024u64)
+    loop {
+        chunk.clear()
+        let n = try {
+            std.sys.Net.recv_upto(fd, mut chunk, 4096u64)?
+        } catch {
+            std.sys.IoError { .. } => break
+        }
+        if n == 0u64 { break }
+        let v = chunk.view_of()
+        let hit_nl = false
+        for i in 0u64..v.len() {
+            if v[i] == 10u8 {
+                hit_nl = true
+                break
+            }
+            acc.push_byte(v[i])
+        }
+        if hit_nl || acc.len() >= 1048576u64 { break }
+    }
+    acc.to_str() ?? ""
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, vein.macos.VeinMacSys, vein.macos.Live } {
+        let info_path = daemon_info_path()
+        let token = generate_token()
+        let addr = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0u16)
+        let listener = try {
+            std.sys.Net.listen(addr, std.sys.ListenOptions {})?
+        } catch {
+            std.sys.IoError { kind, .. } => {
+                std.sys.Stdio.eprintln("veind: failed to bind loopback: ${std.sys.IoKind.message(kind)}")
+                return 1u8
+            }
+        }
+        defer { let _ = try { std.sys.Net.close(move listener)? } catch { std.sys.IoError { .. } => () } }
+
+        let port = try {
+            std.sys.Net.local_port(listener)?
+        } catch {
+            std.sys.IoError { .. } => return 1u8
+        }
+
+        let info = DaemonInfo { host: "127.0.0.1", port, token: token.clone() }
+        let wrote = try {
+            write_daemon_info(info_path, info)?
+            true
+        } catch {
+            err => {
+                std.sys.Stdio.eprintln("veind: ${vein.core.error_message(err)}")
+                false
+            }
+        }
+        if !wrote { return 1u8 }
+
+        let eng = vein.core.Engine.open()
+        std.sys.Stdio.eprintln("veind listening on 127.0.0.1:$port")
+
+        loop {
+            let client = try {
+                std.sys.Net.accept(listener)?
+            } catch {
+                std.sys.IoError { .. } => continue
+            }
+            let line = read_line_from_fd(client)
+            let now_ns = std.sys.Clock.now().to_i64()
+            let (reply, should_stop) = handle_line(mut eng, token, line, now_ns)
+            let out = "$reply\n"
+            let _ = try { std.sys.Net.send(client, std.bytes.of_str(out).view_of())? } catch { std.sys.IoError { .. } => () }
+            let _ = try { std.sys.Net.close(move client)? } catch { std.sys.IoError { .. } => () }
+            if should_stop { break }
+        }
+
+        let _ = try { std.sys.Fs.remove(info_path)? } catch { std.sys.IoError { .. } => () }
+        0u8
+    }
+}

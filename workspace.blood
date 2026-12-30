@@ -1,0 +1,9 @@
+Workspace {
+    members: [
+        "pkg/vein_core"
+        "pkg/vein_macos"
+        "app/veind"
+        "app/vein_cli"
+        "app/vein_app"
+    ]
+}

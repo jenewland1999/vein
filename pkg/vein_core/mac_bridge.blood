@@ -1,0 +1,701 @@
+namespace vein.core
+
+@derive(Eq, Show, std.Json)
+pub struct ContextMenuItem {
+    id: str
+    label: str
+    enabled: bool = true
+    is_separator: bool = false
+}
+
+@derive(Eq, Show, std.Json)
+pub struct TrashResult {
+    original_path: str
+    trashed_path: str
+}
+
+@derive(Eq, Show)
+pub struct DecodedThumb {
+    width: u64
+    height: u64
+    rgba: Vec<u8>
+}
+
+@derive(Eq, Show, Copy)
+pub struct RightClickPos {
+    x: f32
+    y: f32
+    shift_held: bool = false
+}
+
+@derive(Eq, Show, Copy)
+pub struct CursorPos {
+    x: f32
+    y: f32
+    screen_x: f32
+    screen_y: f32
+}
+
+@derive(Eq, Show, Copy)
+pub struct DiskUsage {
+    free_bytes: u64
+    total_bytes: u64
+}
+
+@derive(Eq, Show)
+pub struct AsyncThumbResult {
+    path: str
+    thumb: Option<DecodedThumb>
+}
+
+/// Abstract macOS native integration boundary. Implemented by `vein.macos.Live` on
+/// macOS AppKit/Foundation and `MacBridge.Memory` for deterministic unit tests.
+pub shareable service MacBridge {
+    fn trash_item(path: str) -> TrashResult fails { VeinError }
+    fn open_path(path: str) fails { VeinError }
+    fn open_with_app(path: str, app_name_or_path: str) fails { VeinError }
+    fn open_in_terminal(dir_path: str, terminal_app: str) fails { VeinError }
+    fn quick_look(path: str) fails { VeinError }
+    fn copy_text(text: str) fails { VeinError }
+    fn copy_image(path: str) fails { VeinError }
+    fn remove_background(src_path: str, dst_path: str) fails { VeinError }
+    fn audio_toggle(path: str) -> bool fails { VeinError }
+    fn audio_stop()
+    fn audio_is_playing() -> bool
+    fn transcribe_audio(path: str) -> str fails { VeinError }
+    fn decode_thumbnail(path: str, max_dim: u64) -> Option<DecodedThumb>
+    fn install_right_click_monitor()
+    fn poll_right_click() -> Option<RightClickPos>
+    fn show_context_menu(items: [ContextMenuItem]) -> Option<str> fails { VeinError }
+    fn detect_app_installed(app_name: str) -> bool
+    fn file_birthtime_ns(path: str) -> i64
+    fn read_image_metadata(path: str) -> str
+    fn compute_file_hash(path: str, alg: str) -> str fails { VeinError }
+    fn copy_file_base64(path: str) fails { VeinError }
+    fn generate_alt_text(path: str) -> str fails { VeinError }
+    fn list_dir_fast(dir: str, show_hidden: bool) -> Option<str>
+    fn disk_usage(path: str) -> Option<DiskUsage>
+    fn request_thumbnail(path: str, max_dim: u64)
+    fn poll_thumbnail() -> Option<AsyncThumbResult>
+    fn get_xattr(path: str, name: str) -> str
+    fn set_xattr(path: str, name: str, val: str) -> bool
+    fn authenticate_biometrics(reason: str) -> bool
+    fn pbkdf2_derive(password: str, salt_hex: str) -> str fails { VeinError }
+    fn random_hex(byte_count: u64) -> str fails { VeinError }
+    fn vault_encrypt_file(src: str, dst: str, key_hex: str) fails { VeinError }
+    fn vault_decrypt_file(src: str, dst: str, key_hex: str) fails { VeinError }
+    fn keychain_set(account: str, secret: str) -> bool
+    fn keychain_get(account: str) -> str
+    fn poll_middle_click() -> Option<RightClickPos>
+    fn cursor_pos() -> Option<CursorPos>
+    fn window_title_at_screen(sx: f32, sy: f32) -> str
+    fn window_title_at_screen_excluding(sx: f32, sy: f32, exclude_title: str) -> str
+    fn is_cursor_outside_key_window() -> bool
+    fn current_username() -> str
+    fn stat_path(path: str) -> Option<str>
+    fn has_default_app(path: str) -> bool
+    fn list_installed_apps(file_path: str) -> str
+    fn set_system_default_app(path_or_ext: str, app_path: str) fails { VeinError }
+    fn generate_password(length: u64) -> str fails { VeinError }
+    fn pqc_keygen() -> str fails { VeinError }
+    fn pqc_encap(ek_hex: str) -> str fails { VeinError }
+    fn pqc_decap(dk_hex: str, ct_hex: str) -> str fails { VeinError }
+    fn pbkdf2_sha512_derive(password: str, salt_hex: str) -> str fails { VeinError }
+    fn vault_encrypt_file_v2(src: str, dst: str, key_hex: str) fails { VeinError }
+    fn vault_decrypt_file_v2(src: str, dst: str, key_hex: str) fails { VeinError }
+    fn activate_app()
+    fn set_thumbnail_viewport(ordered_paths_newline: str, max_dim: u64, gen: u64)
+    fn pdf_page_count(path: str) -> u64
+    fn render_pdf_page(path: str, page_idx: u64, max_dim: u64) -> Option<DecodedThumb>
+    fn video_info(path: str) -> str
+    fn video_decode_frame(path: str, time_ms: u64, max_dim: u64) -> Option<DecodedThumb>
+    fn video_audio_play(path: str, time_ms: u64)
+    fn video_audio_pause()
+    fn video_audio_stop()
+    fn video_audio_time_ms() -> u64
+    fn qlmanage_thumbnail(path: str, max_dim: u64) -> Option<DecodedThumb>
+    fn create_symlink(link_path: str, target_path: str) fails { VeinError }
+}
+
+@derive(Eq, Show)
+pub struct BridgeEvent {
+    kind: str
+    arg1: str
+    arg2: str = ""
+}
+
+pub shareable service MacBridge.MemoryCtrl {
+    fn events() -> Vec<BridgeEvent>
+    fn clear()
+    fn set_menu_choice(choice: Option<str>)
+    fn set_installed_apps(apps: Vec<str>)
+}
+
+pub struct MemoryBridgeState {
+    events: Vec<BridgeEvent>
+    menu_choice: Option<str>
+    installed_apps: Vec<str>
+    xattrs: Map<str, str>
+    keychain: Map<str, str>
+    biometrics_ok: bool = true
+}
+
+pub layer MacBridge.Memory: MacBridge, MacBridge.MemoryCtrl needs { std.sys.Fs } {
+    let state: std.sync.Shared<std.sync.Mutex<MemoryBridgeState>> =
+        std.sync.Shared.new_mutex<MemoryBridgeState>(MemoryBridgeState {
+            events: []
+            menu_choice: .None
+            installed_apps: ["Ghostty", "Visual Studio Code", "T3 Code (Nightly)", "Raycast"]
+            xattrs: std.Map.new()
+            keychain: std.Map.new()
+            biometrics_ok: true
+        })
+
+    fn trash_item(path: str) -> TrashResult fails { VeinError } {
+        let trashed = "/.Trash/${leaf_name(path)}"
+        let exists = try {
+            std.sys.Fs.exists(path)?
+        } catch {
+            std.sys.IoError { kind, path: ep } => fail from_io_error(std.sys.IoError { kind, path: ep })
+        }
+        if !exists { fail VeinError.NotFound { path: path.clone() } }
+        try {
+            let _ = try { std.sys.Fs.make_dir_all("/.Trash")? } catch { std.sys.IoError { .. } => () }
+            std.sys.Fs.rename(path, trashed)?
+        } catch {
+            std.sys.IoError { kind, path: ep } => fail from_io_error(std.sys.IoError { kind, path: ep })
+        }
+        std.sync.Shared.with_mutex<MemoryBridgeState, ()>(state, |mut s: MemoryBridgeState| {
+            s.events.push(BridgeEvent { kind: "trash", arg1: path.clone(), arg2: trashed.clone() })
+        })
+        TrashResult { original_path: path.clone(), trashed_path: trashed }
+    }
+    fn open_path(path: str) fails { VeinError } {
+        std.sync.Shared.with_mutex<MemoryBridgeState, ()>(state, |mut s: MemoryBridgeState| {
+            s.events.push(BridgeEvent { kind: "open", arg1: path.clone() })
+        })
+    }
+    fn open_with_app(path: str, app_name_or_path: str) fails { VeinError } {
+        std.sync.Shared.with_mutex<MemoryBridgeState, ()>(state, |mut s: MemoryBridgeState| {
+            s.events.push(BridgeEvent { kind: "open_with", arg1: path.clone(), arg2: app_name_or_path.clone() })
+        })
+    }
+    fn open_in_terminal(dir_path: str, terminal_app: str) fails { VeinError } {
+        std.sync.Shared.with_mutex<MemoryBridgeState, ()>(state, |mut s: MemoryBridgeState| {
+            s.events.push(BridgeEvent { kind: "terminal", arg1: dir_path.clone(), arg2: terminal_app.clone() })
+        })
+    }
+    fn quick_look(path: str) fails { VeinError } {
+        std.sync.Shared.with_mutex<MemoryBridgeState, ()>(state, |mut s: MemoryBridgeState| {
+            s.events.push(BridgeEvent { kind: "quick_look", arg1: path.clone() })
+        })
+    }
+    fn copy_text(text: str) fails { VeinError } {
+        std.sync.Shared.with_mutex<MemoryBridgeState, ()>(state, |mut s: MemoryBridgeState| {
+            s.events.push(BridgeEvent { kind: "copy_text", arg1: text.clone() })
+        })
+    }
+    fn copy_image(path: str) fails { VeinError } {
+        std.sync.Shared.with_mutex<MemoryBridgeState, ()>(state, |mut s: MemoryBridgeState| {
+            s.events.push(BridgeEvent { kind: "copy_image", arg1: path.clone() })
+        })
+    }
+    fn remove_background(src_path: str, dst_path: str) fails { VeinError } {
+        std.sync.Shared.with_mutex<MemoryBridgeState, ()>(state, |mut s: MemoryBridgeState| {
+            s.events.push(BridgeEvent { kind: "remove_bg", arg1: src_path.clone(), arg2: dst_path.clone() })
+        })
+    }
+    fn audio_toggle(path: str) -> bool fails { VeinError } {
+        std.sync.Shared.with_mutex<MemoryBridgeState, ()>(state, |mut s: MemoryBridgeState| {
+            s.events.push(BridgeEvent { kind: "audio_toggle", arg1: path.clone() })
+        })
+        true
+    }
+    fn audio_stop() {}
+    fn audio_is_playing() -> bool { false }
+    fn transcribe_audio(path: str) -> str fails { VeinError } {
+        std.sync.Shared.with_mutex<MemoryBridgeState, ()>(state, |mut s: MemoryBridgeState| {
+            s.events.push(BridgeEvent { kind: "transcribe", arg1: path.clone() })
+        })
+        "Mock transcription for ${leaf_name(path)}"
+    }
+    fn decode_thumbnail(_path: str, _max_dim: u64) -> Option<DecodedThumb> { .None }
+    fn install_right_click_monitor() {}
+    fn poll_right_click() -> Option<RightClickPos> { .None }
+    fn show_context_menu(_items: [ContextMenuItem]) -> Option<str> fails { VeinError } {
+        std.sync.Shared.with_mutex<MemoryBridgeState, Option<str>>(state, |mut s: MemoryBridgeState| -> Option<str> {
+            s.menu_choice.clone()
+        })
+    }
+    fn detect_app_installed(app_name: str) -> bool {
+        std.sync.Shared.with_mutex<MemoryBridgeState, bool>(state, |mut s: MemoryBridgeState| -> bool {
+            for a in s.installed_apps {
+                if a == app_name { return true }
+            }
+            false
+        })
+    }
+    fn file_birthtime_ns(_path: str) -> i64 { 0i64 }
+    fn read_image_metadata(_path: str) -> str { "" }
+    fn compute_file_hash(path: str, alg: str) -> str fails { VeinError } {
+        std.sync.Shared.with_mutex<MemoryBridgeState, ()>(state, |mut s: MemoryBridgeState| {
+            s.events.push(BridgeEvent { kind: "hash", arg1: path.clone(), arg2: alg.clone() })
+        })
+        "deadbeef000000000000000000000000"
+    }
+    fn copy_file_base64(path: str) fails { VeinError } {
+        std.sync.Shared.with_mutex<MemoryBridgeState, ()>(state, |mut s: MemoryBridgeState| {
+            s.events.push(BridgeEvent { kind: "copy_base64", arg1: path.clone() })
+        })
+    }
+    fn generate_alt_text(path: str) -> str fails { VeinError } {
+        std.sync.Shared.with_mutex<MemoryBridgeState, ()>(state, |mut s: MemoryBridgeState| {
+            s.events.push(BridgeEvent { kind: "alt_text", arg1: path.clone() })
+        })
+        "Sample scene description for ${leaf_name(path)}."
+    }
+    fn list_dir_fast(_dir: str, _show_hidden: bool) -> Option<str> { .None }
+    fn disk_usage(_path: str) -> Option<DiskUsage> {
+        .Some(DiskUsage { free_bytes: 342000000000u64, total_bytes: 1000000000000u64 })
+    }
+    fn request_thumbnail(_path: str, _max_dim: u64) {}
+    fn poll_thumbnail() -> Option<AsyncThumbResult> { .None }
+    fn get_xattr(path: str, name: str) -> str {
+        let k = "$path::$name"
+        std.sync.Shared.with_mutex<MemoryBridgeState, str>(state, |mut s: MemoryBridgeState| -> str {
+            let v = s.xattrs.get(k) ?? ""
+            v.clone()
+        })
+    }
+    fn set_xattr(path: str, name: str, val: str) -> bool {
+        let k = "$path::$name"
+        std.sync.Shared.with_mutex<MemoryBridgeState, ()>(state, |mut s: MemoryBridgeState| {
+            if val.is_empty() {
+                let _ = s.xattrs.remove(k)
+            } else {
+                let _ = s.xattrs.insert(k, val.clone())
+            }
+        })
+        true
+    }
+    fn authenticate_biometrics(_reason: str) -> bool {
+        std.sync.Shared.with_mutex<MemoryBridgeState, bool>(state, |mut s: MemoryBridgeState| -> bool {
+            s.biometrics_ok
+        })
+    }
+    fn pbkdf2_derive(password: str, salt_hex: str) -> str fails { VeinError } {
+        // Deterministic test-only key derivation (live macOS uses CommonCrypto PBKDF2-SHA256 120k rounds)
+        let acc = 2166136261u64
+        let combo = "$password:$salt_hex"
+        for i in 0u64..combo.len() {
+            let mixed = (acc ^ combo.byte(i).to_u64()) & 2147483647u64
+            acc = (mixed * 16777619u64 + 1013904223u64) & 4294967295u64
+        }
+        let hex_chars = "0123456789abcdef"
+        let out = std.bytes.Bytes.with_capacity(64u64)
+        for j in 0u64..64u64 {
+            let v = ((acc >> ((j % 8u64) * 4u64)) ^ (j * 7u64 + (acc & 15u64))) & 15u64
+            out.push_byte(hex_chars.byte(v))
+        }
+        out.to_str() ?? "0000000000000000000000000000000000000000000000000000000000000000"
+    }
+    fn random_hex(byte_count: u64) -> str fails { VeinError } {
+        let hex_chars = "0123456789abcdef"
+        let out = std.bytes.Bytes.with_capacity(byte_count * 2u64)
+        for i in 0u64..(byte_count * 2u64) {
+            out.push_byte(hex_chars.byte((i * 5u64 + 3u64) & 15u64))
+        }
+        out.to_str() ?? "0123456789abcdef"
+    }
+    fn vault_encrypt_file(src: str, dst: str, key_hex: str) fails { VeinError } {
+        // Test-only reversible XOR stream with key header (live macOS uses AES-256-CTR + HMAC-SHA256)
+        let raw = try {
+            std.sys.Fs.read(src)?
+        } catch {
+            std.sys.IoError { kind, path: ep } => fail from_io_error(std.sys.IoError { kind, path: ep })
+        }
+        let out = std.bytes.Bytes.with_capacity(raw.len() + 16u64)
+        out.push_str("VEINV1:")
+        let kprefix: view str = if key_hex.len() >= 8u64 { key_hex[0u64..8u64] } else { key_hex[0u64..key_hex.len()] }
+        out.push_str(kprefix.to_owned())
+        out.push_str(":")
+        for i in 0u64..raw.len() {
+            let kb = if key_hex.len() > 0u64 { key_hex.byte(i % key_hex.len()) } else { 90u8 }
+            out.push_byte(raw[i] ^ kb)
+        }
+        try {
+            std.sys.Fs.write(dst, std.bytes.Bytes.into_vec(move out))?
+        } catch {
+            std.sys.IoError { kind, path: ep } => fail from_io_error(std.sys.IoError { kind, path: ep })
+        }
+    }
+    fn vault_decrypt_file(src: str, dst: str, key_hex: str) fails { VeinError } {
+        let raw = try {
+            std.sys.Fs.read(src)?
+        } catch {
+            std.sys.IoError { kind, path: ep } => fail from_io_error(std.sys.IoError { kind, path: ep })
+        }
+        if raw.len() < 16u64 {
+            fail VeinError.PermissionDenied { path: "Invalid Vault password or corrupted file" }
+        }
+        let hdr_str = std.text.from_utf8_slice(raw[0u64..16u64]) ?? ""
+        let kprefix: view str = if key_hex.len() >= 8u64 { key_hex[0u64..8u64] } else { key_hex[0u64..key_hex.len()] }
+        let expect = "VEINV1:${kprefix.to_owned()}:"
+        if hdr_str != expect {
+            fail VeinError.PermissionDenied { path: "Invalid Vault password or corrupted file" }
+        }
+        let out = std.bytes.Bytes.with_capacity(raw.len() - 16u64)
+        for i in 16u64..raw.len() {
+            let idx = i - 16u64
+            let kb = if key_hex.len() > 0u64 { key_hex.byte(idx % key_hex.len()) } else { 90u8 }
+            out.push_byte(raw[i] ^ kb)
+        }
+        try {
+            std.sys.Fs.write(dst, std.bytes.Bytes.into_vec(move out))?
+        } catch {
+            std.sys.IoError { kind, path: ep } => fail from_io_error(std.sys.IoError { kind, path: ep })
+        }
+    }
+    fn keychain_set(account: str, secret: str) -> bool {
+        std.sync.Shared.with_mutex<MemoryBridgeState, ()>(state, |mut s: MemoryBridgeState| {
+            if secret.is_empty() {
+                let _ = s.keychain.remove(account.clone())
+            } else {
+                let _ = s.keychain.insert(account.clone(), secret.clone())
+            }
+        })
+        true
+    }
+    fn keychain_get(account: str) -> str {
+        std.sync.Shared.with_mutex<MemoryBridgeState, str>(state, |mut s: MemoryBridgeState| -> str {
+            let v = s.keychain.get(account) ?? ""
+            v.clone()
+        })
+    }
+    fn poll_middle_click() -> Option<RightClickPos> { .None }
+    fn cursor_pos() -> Option<CursorPos> { .None }
+    fn window_title_at_screen(_sx: f32, _sy: f32) -> str { "" }
+    fn window_title_at_screen_excluding(_sx: f32, _sy: f32, _exclude_title: str) -> str { "" }
+    fn is_cursor_outside_key_window() -> bool { false }
+    fn current_username() -> str { "tester" }
+    fn stat_path(path: str) -> Option<str> {
+        let st_opt = try {
+            Option<std.sys.Stat>.Some(std.sys.Fs.lstat(path)?)
+        } catch {
+            std.sys.IoError { .. } => Option<std.sys.Stat>.None
+        }
+        let .Some(st) = st_opt else { return .None }
+        let kind = match st.kind {
+            std.sys.FileKind.Dir => "d"
+            std.sys.FileKind.File => "f"
+            std.sys.FileKind.Symlink => "l"
+            _ => "o"
+        }
+        let is_dir = st.kind == std.sys.FileKind.Dir
+        let sz = if is_dir { 0u64 } else { st.len }
+        let mtime = st.modified.ns
+        let oct = if is_dir { "755" } else { "644" }
+        let rwx = if is_dir { "drwxr-xr-x" } else { "-rw-r--r--" }
+        let hid = if leaf_name(path).starts_with(".") { "1" } else { "0" }
+        .Some("$kind\t$sz\t$mtime\t$mtime\t$mtime\ttester\t$oct\t$rwx\t$hid")
+    }
+    fn has_default_app(path: str) -> bool {
+        !path.ends_with(".unknown")
+    }
+    fn list_installed_apps(_file_path: str) -> str {
+        std.sync.Shared.with_mutex<MemoryBridgeState, str>(state, |mut s: MemoryBridgeState| -> str {
+            let out = std.bytes.Bytes.with_capacity(256u64)
+            let idx = 0u64
+            for app in s.installed_apps {
+                let rec = if idx < 2u64 { "1" } else { "0" }
+                out.push_str("$app\t/Applications/$app.app\t$rec\n")
+                idx += 1u64
+            }
+            out.to_str() ?? ""
+        })
+    }
+    fn set_system_default_app(path_or_ext: str, app_path: str) fails { VeinError } {
+        std.sync.Shared.with_mutex<MemoryBridgeState, ()>(state, |mut s: MemoryBridgeState| {
+            s.events.push(BridgeEvent { kind: "set_default_app", arg1: path_or_ext.clone(), arg2: app_path.clone() })
+        })
+    }
+    fn generate_password(length: u64) -> str fails { VeinError } {
+        let n = if length < 4u64 { 4u64 } else if length > 256u64 { 256u64 } else { length }
+        let alphabet = "Ab9!Km4#Qx7@Zr2+Wp5%Vn8^Hj3&Lt6*"
+        let out = std.bytes.Bytes.with_capacity(n)
+        for i in 0u64..n {
+            out.push_byte(alphabet.byte(i % alphabet.len()))
+        }
+        out.to_str() ?? "Ab9!Km4#Qx7@Zr2+"
+    }
+    fn pqc_keygen() -> str fails { VeinError } {
+        let tag = mem_derive_hex("vein-pqc-mem-keypair-v1", 64u64)
+        let ek = mem_expand_hex(tag, 3136u64, 3u64)
+        let dk = mem_expand_hex(tag, 6336u64, 5u64)
+        "$ek\t$dk"
+    }
+    fn pqc_encap(ek_hex: str) -> str fails { VeinError } {
+        if ek_hex.len() < 64u64 {
+            fail VeinError.InvalidInput { detail: "Invalid ML-KEM-1024 encapsulation key" }
+        }
+        let tag_v: view str = ek_hex[0u64..64u64]
+        let tag = tag_v.to_owned()
+        let ss = mem_derive_hex("ss:$tag", 64u64)
+        let ct_head = mem_hex_xor(ss, tag)
+        let ct = mem_expand_hex(ct_head, 3136u64, 7u64)
+        "$ct\t$ss"
+    }
+    fn pqc_decap(dk_hex: str, ct_hex: str) -> str fails { VeinError } {
+        if dk_hex.len() < 64u64 || ct_hex.len() < 64u64 {
+            fail VeinError.InvalidInput { detail: "Invalid ML-KEM-1024 key or ciphertext" }
+        }
+        let tag_v: view str = dk_hex[0u64..64u64]
+        let ct_head_v: view str = ct_hex[0u64..64u64]
+        let tag = tag_v.to_owned()
+        let ct_head = ct_head_v.to_owned()
+        let expected_ct = mem_expand_hex(ct_head, ct_hex.len(), 7u64)
+        if ct_hex == expected_ct {
+            mem_hex_xor(ct_head, tag)
+        } else {
+            mem_derive_hex("reject:$tag:$ct_head", 64u64)
+        }
+    }
+    fn pbkdf2_sha512_derive(password: str, salt_hex: str) -> str fails { VeinError } {
+        mem_derive_hex("sha512:$password:$salt_hex", 128u64)
+    }
+    fn vault_encrypt_file_v2(src: str, dst: str, key_hex: str) fails { VeinError } {
+        let raw = try {
+            std.sys.Fs.read(src)?
+        } catch {
+            std.sys.IoError { kind, path: ep } => fail from_io_error(std.sys.IoError { kind, path: ep })
+        }
+        let out = std.bytes.Bytes.with_capacity(raw.len() + 16u64)
+        out.push_str("VEINV2:")
+        let kprefix: view str = if key_hex.len() >= 8u64 { key_hex[0u64..8u64] } else { key_hex[0u64..key_hex.len()] }
+        out.push_str(kprefix.to_owned())
+        out.push_str(":")
+        for i in 0u64..raw.len() {
+            let kb = if key_hex.len() > 0u64 { key_hex.byte(i % key_hex.len()) } else { 165u8 }
+            out.push_byte(raw[i] ^ kb)
+        }
+        try {
+            std.sys.Fs.write(dst, std.bytes.Bytes.into_vec(move out))?
+        } catch {
+            std.sys.IoError { kind, path: ep } => fail from_io_error(std.sys.IoError { kind, path: ep })
+        }
+    }
+    fn vault_decrypt_file_v2(src: str, dst: str, key_hex: str) fails { VeinError } {
+        let raw = try {
+            std.sys.Fs.read(src)?
+        } catch {
+            std.sys.IoError { kind, path: ep } => fail from_io_error(std.sys.IoError { kind, path: ep })
+        }
+        if raw.len() < 16u64 {
+            fail VeinError.PermissionDenied { path: "Invalid Vault password or corrupted file" }
+        }
+        let hdr_str = std.text.from_utf8_slice(raw[0u64..16u64]) ?? ""
+        let kprefix: view str = if key_hex.len() >= 8u64 { key_hex[0u64..8u64] } else { key_hex[0u64..key_hex.len()] }
+        let kp = kprefix.to_owned()
+        let expect_v2 = "VEINV2:$kp:"
+        let expect_v1 = "VEINV1:$kp:"
+        if hdr_str != expect_v2 && hdr_str != expect_v1 {
+            fail VeinError.PermissionDenied { path: "Invalid Vault password or corrupted file" }
+        }
+        let out = std.bytes.Bytes.with_capacity(raw.len() - 16u64)
+        for i in 16u64..raw.len() {
+            let idx = i - 16u64
+            let kb = if key_hex.len() > 0u64 { key_hex.byte(idx % key_hex.len()) } else { 165u8 }
+            out.push_byte(raw[i] ^ kb)
+        }
+        try {
+            std.sys.Fs.write(dst, std.bytes.Bytes.into_vec(move out))?
+        } catch {
+            std.sys.IoError { kind, path: ep } => fail from_io_error(std.sys.IoError { kind, path: ep })
+        }
+    }
+    fn activate_app() {
+        std.sync.Shared.with_mutex<MemoryBridgeState, ()>(state, |mut s: MemoryBridgeState| {
+            s.events.push(BridgeEvent { kind: "activate_app", arg1: "" })
+        })
+    }
+    fn set_thumbnail_viewport(ordered_paths_newline: str, _max_dim: u64, gen: u64) {
+        std.sync.Shared.with_mutex<MemoryBridgeState, ()>(state, |mut s: MemoryBridgeState| {
+            s.events.push(BridgeEvent { kind: "thumb_viewport", arg1: "$gen", arg2: ordered_paths_newline.clone() })
+        })
+    }
+    fn pdf_page_count(_path: str) -> u64 { 0u64 }
+    fn render_pdf_page(_path: str, _page_idx: u64, _max_dim: u64) -> Option<DecodedThumb> { .None }
+    fn video_info(_path: str) -> str { "" }
+    fn video_decode_frame(_path: str, _time_ms: u64, _max_dim: u64) -> Option<DecodedThumb> { .None }
+    fn video_audio_play(_path: str, _time_ms: u64) {}
+    fn video_audio_pause() {}
+    fn video_audio_stop() {}
+    fn video_audio_time_ms() -> u64 { 0u64 }
+    fn qlmanage_thumbnail(_path: str, _max_dim: u64) -> Option<DecodedThumb> { .None }
+    fn create_symlink(link_path: str, target_path: str) fails { VeinError } {
+        let marker = std.bytes.Bytes.with_capacity(target_path.len() + 8u64)
+        marker.push_str("symlink:$target_path")
+        try {
+            std.sys.Fs.write(link_path, std.bytes.Bytes.into_vec(move marker))?
+        } catch {
+            std.sys.IoError { kind, path: ep } => fail from_io_error(std.sys.IoError { kind, path: ep })
+        }
+        std.sync.Shared.with_mutex<MemoryBridgeState, ()>(state, |mut s: MemoryBridgeState| {
+            s.events.push(BridgeEvent { kind: "symlink", arg1: link_path.clone(), arg2: target_path.clone() })
+        })
+    }
+    fn events() -> Vec<BridgeEvent> {
+        std.sync.Shared.with_mutex<MemoryBridgeState, Vec<BridgeEvent>>(state, |mut s: MemoryBridgeState| -> Vec<BridgeEvent> {
+            s.events.clone()
+        })
+    }
+    fn clear() {
+        std.sync.Shared.with_mutex<MemoryBridgeState, ()>(state, |mut s: MemoryBridgeState| {
+            s.events.clear()
+        })
+    }
+    fn set_menu_choice(choice: Option<str>) {
+        std.sync.Shared.with_mutex<MemoryBridgeState, ()>(state, |mut s: MemoryBridgeState| {
+            s.menu_choice = choice.clone()
+        })
+    }
+    fn set_installed_apps(apps: Vec<str>) {
+        std.sync.Shared.with_mutex<MemoryBridgeState, ()>(state, |mut s: MemoryBridgeState| {
+            s.installed_apps = apps.clone()
+        })
+    }
+}
+
+/// Pluggable local offline AI boundary for future multimodal models (Gemma 3 / Gemma 3n via
+/// Ollama/llama-server or Apple Foundation Models on macOS 26). Ships with a fast zero-AI
+/// deterministic implementation so Vein stays responsive even without a local model running.
+@derive(Eq, Show, std.Json)
+pub struct AiRenameSuggestion {
+    original_name: str
+    suggested_name: str
+    reason: str
+}
+
+pub shareable service AiProvider {
+    fn provider_name() -> str
+    fn is_available() -> bool
+    fn suggest_clean_names(names: [str]) -> Vec<AiRenameSuggestion>
+}
+
+pub layer AiProvider.Deterministic: AiProvider {
+    fn provider_name() -> str { "deterministic" }
+    fn is_available() -> bool { true }
+    fn suggest_clean_names(names: [str]) -> Vec<AiRenameSuggestion> {
+        let out: Vec<AiRenameSuggestion> = []
+        for name in names {
+            let cleaned = normalize_filename_kebab(name)
+            if cleaned != name {
+                out.push(AiRenameSuggestion {
+                    original_name: name.clone()
+                    suggested_name: move cleaned
+                    reason: "Normalized whitespace and punctuation to clean kebab-case"
+                })
+            }
+        }
+        out
+    }
+}
+
+/// Clean kebab-case filename normalizer preserving extension.
+pub fn normalize_filename_kebab(name: str) -> str {
+    let ext = extract_ext(name)
+    let stem = if ext.is_empty() {
+        name.clone()
+    } else {
+        let cut = name.len() - ext.len() - 1u64
+        let v: view str = name[0u64..cut]
+        v.to_owned()
+    }
+    let out = std.bytes.Bytes.with_capacity(name.len())
+    let prev_dash = true
+    for i in 0u64..stem.len() {
+        let b = stem.byte(i)
+        let is_alpha_upper = b >= 65u8 && b <= 90u8
+        let is_alpha_lower = b >= 97u8 && b <= 122u8
+        let is_digit = b >= 48u8 && b <= 57u8
+        if is_alpha_upper {
+            out.push_byte(b + 32u8)
+            prev_dash = false
+        } else if is_alpha_lower || is_digit {
+            out.push_byte(b)
+            prev_dash = false
+        } else if !prev_dash {
+            out.push_byte(45u8)
+            prev_dash = true
+        }
+    }
+    let clean_stem = out.to_str() ?? stem.clone()
+    // Trim trailing '-'
+    let trim_end = clean_stem.len()
+    while trim_end > 0u64 && clean_stem.byte(trim_end - 1u64) == 45u8 {
+        trim_end -= 1u64
+    }
+    let final_stem: view str = clean_stem[0u64..trim_end]
+    if final_stem.is_empty() { return name.clone() }
+    if ext.is_empty() {
+        final_stem.to_owned()
+    } else {
+        "${final_stem.to_owned()}.$ext"
+    }
+}
+
+priv fn mem_hex_nibble(b: u8) -> u64 {
+    if b >= 48u8 && b <= 57u8 { return (b - 48u8).to_u64() }
+    if b >= 97u8 && b <= 102u8 { return (b - 87u8).to_u64() }
+    if b >= 65u8 && b <= 70u8 { return (b - 55u8).to_u64() }
+    0u64
+}
+
+priv fn mem_derive_hex(seed: str, out_len: u64) -> str {
+    let acc = 2166136261u64
+    for i in 0u64..seed.len() {
+        let mixed = (acc ^ seed.byte(i).to_u64()) & 2147483647u64
+        acc = (mixed * 16777619u64 + 1013904223u64) & 4294967295u64
+    }
+    let hex_chars = "0123456789abcdef"
+    let out = std.bytes.Bytes.with_capacity(out_len)
+    let st = acc
+    for j in 0u64..out_len {
+        let step = (st ^ ((j & 65535u64) * 31u64 + 17u64)) & 2147483647u64
+        st = (step * 16777619u64 + 1013904223u64) & 4294967295u64
+        let nib = ((st >> 16u64) ^ (st & 15u64)) & 15u64
+        out.push_byte(hex_chars.byte(nib))
+    }
+    out.to_str() ?? ""
+}
+
+priv fn mem_expand_hex(head: str, total_len: u64, salt: u64) -> str {
+    let hex_chars = "0123456789abcdef"
+    let out = std.bytes.Bytes.with_capacity(total_len)
+    let copy_n = if head.len() < total_len { head.len() } else { total_len }
+    for i in 0u64..copy_n {
+        out.push_byte(head.byte(i))
+    }
+    let acc = (salt & 65535u64) + 131u64
+    for i in 0u64..head.len() {
+        let mixed = (acc ^ head.byte(i).to_u64()) & 2147483647u64
+        acc = (mixed * 16777619u64 + 1013904223u64) & 4294967295u64
+    }
+    for j in copy_n..total_len {
+        let step = (acc ^ ((j & 65535u64) * 13u64 + (salt & 255u64))) & 2147483647u64
+        acc = (step * 16777619u64 + 1013904223u64) & 4294967295u64
+        out.push_byte(hex_chars.byte(((acc >> 12u64) ^ (acc & 15u64)) & 15u64))
+    }
+    out.to_str() ?? ""
+}
+
+priv fn mem_hex_xor(a: str, b: str) -> str {
+    let n = if a.len() < b.len() { a.len() } else { b.len() }
+    let hex_chars = "0123456789abcdef"
+    let out = std.bytes.Bytes.with_capacity(n)
+    for i in 0u64..n {
+        let v = (mem_hex_nibble(a.byte(i)) ^ mem_hex_nibble(b.byte(i))) & 15u64
+        out.push_byte(hex_chars.byte(v))
+    }
+    out.to_str() ?? ""
+}

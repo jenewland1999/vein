@@ -1,0 +1,20 @@
+namespace vein.macos
+
+test "context menu spec encodes items and separators cleanly" {
+    let items: Vec<vein.core.ContextMenuItem> = [
+        vein.core.ContextMenuItem { id: "open", label: "Open" },
+        vein.core.ContextMenuItem { id: "", label: "", is_separator: true },
+        vein.core.ContextMenuItem { id: "ghostty", label: "Open in Ghostty", enabled: true },
+        vein.core.ContextMenuItem { id: "paste", label: "Paste", enabled: false }
+    ]
+    let spec = encode_menu_spec(items.view_of())
+    assert spec == "open\tOpen\t1\n-\nghostty\tOpen in Ghostty\t1\npaste\tPaste\t0\n"
+}
+
+test "Live bridge detects installed macOS system app" {
+    provide { VeinMacSys, Live } {
+        // Finder or Terminal is always present on macOS
+        let has_term = vein.core.MacBridge.detect_app_installed("Terminal")
+        assert has_term
+    }
+}

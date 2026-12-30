@@ -1,0 +1,254 @@
+namespace vein.core
+
+@derive(Eq, Show, std.Json)
+pub struct CustomThemeSpec {
+    id: str
+    name: str
+    is_light: bool = false
+    bg: str
+    sidebar_bg: str
+    titlebar_bg: str
+    panel_bg: str
+    panel_elevated: str
+    hover_bg: str
+    selected_bg: str
+    accent: str
+    accent_soft: str
+    text_primary: str
+    text_secondary: str
+    text_muted: str
+    border: str
+    border_strong: str
+    danger: str = "#f85149"
+    success: str = "#3fb950"
+    warning: str = "#d29922"
+}
+
+@derive(Eq, Show)
+pub struct ThemePresetInfo {
+    id: str
+    name: str
+    is_light: bool
+    is_custom: bool
+    swatch_bg: str
+    swatch_accent: str
+}
+
+@derive(Eq, Show)
+pub struct FileIconBadge {
+    symbol: str
+    badge: str
+    hex_color: str
+}
+
+pub fn builtin_theme_presets() -> Vec<ThemePresetInfo> {
+    [
+        ThemePresetInfo {
+            id: "vein_dark", name: "Vein Dark", is_light: false, is_custom: false,
+            swatch_bg: "#0b0b0d", swatch_accent: "#60a5fa"
+        },
+        ThemePresetInfo {
+            id: "vein_light", name: "Vein Light", is_light: true, is_custom: false,
+            swatch_bg: "#ffffff", swatch_accent: "#2563eb"
+        },
+        ThemePresetInfo {
+            id: "midnight", name: "Midnight", is_light: false, is_custom: false,
+            swatch_bg: "#0a0d14", swatch_accent: "#818cf8"
+        },
+        ThemePresetInfo {
+            id: "graphite", name: "Warm Graphite", is_light: false, is_custom: false,
+            swatch_bg: "#121211", swatch_accent: "#eab36c"
+        },
+        ThemePresetInfo {
+            id: "high_contrast", name: "High Contrast", is_light: false, is_custom: false,
+            swatch_bg: "#000000", swatch_accent: "#93c5fd"
+        },
+        ThemePresetInfo {
+            id: "github_dark", name: "GitHub Dark", is_light: false, is_custom: false,
+            swatch_bg: "#0d1117", swatch_accent: "#58a6ff"
+        },
+        ThemePresetInfo {
+            id: "github_light", name: "GitHub Light", is_light: true, is_custom: false,
+            swatch_bg: "#ffffff", swatch_accent: "#0969da"
+        },
+        ThemePresetInfo {
+            id: "catppuccin_mocha", name: "Catppuccin Mocha", is_light: false, is_custom: false,
+            swatch_bg: "#1e1e2e", swatch_accent: "#cba6f7"
+        },
+        ThemePresetInfo {
+            id: "catppuccin_latte", name: "Catppuccin Latte", is_light: true, is_custom: false,
+            swatch_bg: "#eff1f5", swatch_accent: "#8839ef"
+        },
+        ThemePresetInfo {
+            id: "tokyo_night", name: "Tokyo Night", is_light: false, is_custom: false,
+            swatch_bg: "#1a1b26", swatch_accent: "#7aa2f7"
+        },
+        ThemePresetInfo {
+            id: "nord", name: "Nord", is_light: false, is_custom: false,
+            swatch_bg: "#2e3440", swatch_accent: "#88c0d0"
+        },
+        ThemePresetInfo {
+            id: "rose_pine", name: "Rosé Pine", is_light: false, is_custom: false,
+            swatch_bg: "#191724", swatch_accent: "#ebbcba"
+        },
+    ]
+}
+
+pub fn theme_mode_to_preset_id(t: ThemeMode) -> str {
+    match t {
+        ThemeMode.Dark => "vein_dark"
+        ThemeMode.Light => "vein_light"
+        ThemeMode.Midnight => "midnight"
+        ThemeMode.Graphite => "graphite"
+        ThemeMode.HighContrast => "high_contrast"
+    }
+}
+
+pub fn custom_themes_dir() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? "/tmp"
+    std.path.join(std.path.join(home, ".config/vein"), "themes")
+}
+
+pub fn load_custom_themes() -> Vec<CustomThemeSpec> needs { std.sys.Fs, std.sys.Env } {
+    let dir = custom_themes_dir()
+    let entries = try {
+        std.sys.Fs.list(dir)?
+    } catch {
+        std.sys.IoError { .. } => return []
+    }
+    let out: Vec<CustomThemeSpec> = []
+    for item in entries {
+        if !ascii_lower(item.name).ends_with(".json") { continue }
+        let full = std.path.join(dir, item.name)
+        let text = try {
+            std.sys.Fs.read_text(full)?
+        } catch {
+            std.sys.IoError { .. } => continue
+            std.Malformed { .. } => continue
+        }
+        let spec_opt = try {
+            Option<CustomThemeSpec>.Some(std.json.decode<CustomThemeSpec>(text)?)
+        } catch {
+            std.json.Bad { .. } => Option<CustomThemeSpec>.None
+        }
+        if spec_opt is .Some(spec) {
+            if !spec.id.trim().is_empty() && !spec.name.trim().is_empty() {
+                out.push(spec)
+            }
+        }
+    }
+    out
+}
+
+pub fn write_theme_template() -> str needs { std.sys.Fs, std.sys.Env } fails { VeinError } {
+    let dir = custom_themes_dir()
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+    } catch {
+        std.sys.IoError { kind, path: ep } => fail from_io_error(std.sys.IoError { kind, path: ep })
+    }
+    let sample = CustomThemeSpec {
+        id: "custom_example"
+        name: "Custom Example"
+        is_light: false
+        bg: "#111318"
+        sidebar_bg: "#151821"
+        titlebar_bg: "#13161e"
+        panel_bg: "#1a1e29"
+        panel_elevated: "#232837"
+        hover_bg: "#262c3d"
+        selected_bg: "#2b3752"
+        accent: "#7aa2f7"
+        accent_soft: "#24314d"
+        text_primary: "#e6edf3"
+        text_secondary: "#9aa5ce"
+        text_muted: "#6b7280"
+        border: "#2a3040"
+        border_strong: "#3d465e"
+        danger: "#f85149"
+        success: "#3fb950"
+        warning: "#d29922"
+    }
+    let raw = std.json.encode(sample)
+    let pretty = try {
+        std.json.format_pretty(raw)?
+    } catch {
+        std.json.Bad { .. } => raw
+    }
+    let out_path = std.path.join(dir, "custom-example.json")
+    try {
+        std.sys.Fs.write_atomic(out_path, std.bytes.of_str(pretty))?
+    } catch {
+        std.sys.IoError { kind, path: ep } => fail from_io_error(std.sys.IoError { kind, path: ep })
+    }
+    out_path
+}
+
+priv fn theme_hex_nibble(b: u8) -> Option<u8> {
+    if b >= 48u8 && b <= 57u8 { return .Some(b - 48u8) }
+    if b >= 97u8 && b <= 102u8 { return .Some(b - 87u8) }
+    if b >= 65u8 && b <= 70u8 { return .Some(b - 55u8) }
+    .None
+}
+
+priv fn theme_hex_byte(hi: u8, lo: u8) -> Option<u8> {
+    let .Some(h) = theme_hex_nibble(hi) else { return .None }
+    let .Some(l) = theme_hex_nibble(lo) else { return .None }
+    .Some(h * 16u8 + l)
+}
+
+pub fn parse_hex_rgb(hex: str) -> Option<(u8, u8, u8)> {
+    let t = hex.trim()
+    let start = if t.starts_with("#") { 1u64 } else { 0u64 }
+    if t.len() != start + 6u64 { return .None }
+    let .Some(r) = theme_hex_byte(t.byte(start), t.byte(start + 1u64)) else { return .None }
+    let .Some(g) = theme_hex_byte(t.byte(start + 2u64), t.byte(start + 3u64)) else { return .None }
+    let .Some(b) = theme_hex_byte(t.byte(start + 4u64), t.byte(start + 5u64)) else { return .None }
+    .Some((r, g, b))
+}
+
+pub fn file_icon_badge(is_dir: bool, ext: str, category: FileCategory) -> FileIconBadge {
+    if is_dir {
+        return FileIconBadge { symbol: "folder.fill", badge: "DIR", hex_color: "#89b4fa" }
+    }
+    let e = ascii_lower(ext)
+    if e == "ts" { return FileIconBadge { symbol: "chevron.left.forwardslash.chevron.right", badge: "TS", hex_color: "#3178c6" } }
+    if e == "tsx" { return FileIconBadge { symbol: "chevron.left.forwardslash.chevron.right", badge: "TSX", hex_color: "#3178c6" } }
+    if e == "js" || e == "mjs" || e == "cjs" { return FileIconBadge { symbol: "chevron.left.forwardslash.chevron.right", badge: "JS", hex_color: "#f7df1e" } }
+    if e == "jsx" { return FileIconBadge { symbol: "chevron.left.forwardslash.chevron.right", badge: "JSX", hex_color: "#61dafb" } }
+    if e == "rs" { return FileIconBadge { symbol: "chevron.left.forwardslash.chevron.right", badge: "RS", hex_color: "#dea584" } }
+    if e == "py" { return FileIconBadge { symbol: "chevron.left.forwardslash.chevron.right", badge: "PY", hex_color: "#3776ab" } }
+    if e == "go" { return FileIconBadge { symbol: "chevron.left.forwardslash.chevron.right", badge: "GO", hex_color: "#00add8" } }
+    if e == "swift" { return FileIconBadge { symbol: "chevron.left.forwardslash.chevron.right", badge: "SW", hex_color: "#f05138" } }
+    if e == "blood" { return FileIconBadge { symbol: "chevron.left.forwardslash.chevron.right", badge: "BLD", hex_color: "#e64553" } }
+    if e == "md" || e == "markdown" || e == "mdx" { return FileIconBadge { symbol: "doc.richtext", badge: "MD", hex_color: "#cba6f7" } }
+    if e == "json" || e == "jsonc" { return FileIconBadge { symbol: "curlybraces", badge: "{}", hex_color: "#f9e2af" } }
+    if e == "toml" { return FileIconBadge { symbol: "slider.horizontal.3", badge: "TML", hex_color: "#fab387" } }
+    if e == "yaml" || e == "yml" { return FileIconBadge { symbol: "slider.horizontal.3", badge: "YML", hex_color: "#f38ba8" } }
+    if e == "html" || e == "htm" { return FileIconBadge { symbol: "globe", badge: "HTM", hex_color: "#e34f26" } }
+    if e == "css" { return FileIconBadge { symbol: "paintbrush", badge: "CSS", hex_color: "#264de4" } }
+    if e == "scss" { return FileIconBadge { symbol: "paintbrush", badge: "SCS", hex_color: "#cf649a" } }
+    if e == "sh" || e == "zsh" || e == "bash" || e == "fish" { return FileIconBadge { symbol: "terminal", badge: "SH", hex_color: "#a6e3a1" } }
+    if e == "sql" || e == "sqlite" || e == "db" { return FileIconBadge { symbol: "cylinder", badge: "SQL", hex_color: "#74c7ec" } }
+    if e == "pdf" { return FileIconBadge { symbol: "doc.text.fill", badge: "PDF", hex_color: "#f38ba8" } }
+    if e == "docx" || e == "doc" { return FileIconBadge { symbol: "doc.text", badge: "DOC", hex_color: "#2b579a" } }
+    if e == "xlsx" || e == "xls" { return FileIconBadge { symbol: "tablecells", badge: "XLS", hex_color: "#217346" } }
+    if e == "csv" || e == "tsv" { return FileIconBadge { symbol: "tablecells", badge: "CSV", hex_color: "#40a02b" } }
+    if e == "pptx" || e == "ppt" { return FileIconBadge { symbol: "play.rectangle", badge: "PPT", hex_color: "#d24726" } }
+    if e == "eml" || e == "msg" { return FileIconBadge { symbol: "envelope", badge: "EML", hex_color: "#89dceb" } }
+    if e == "zip" || e == "tar" || e == "gz" || e == "tgz" || e == "7z" || e == "rar" || e == "xz" || e == "zst" {
+        return FileIconBadge { symbol: "archivebox", badge: "ZIP", hex_color: "#94a3b8" }
+    }
+    match category {
+        FileCategory.Folder => FileIconBadge { symbol: "folder.fill", badge: "DIR", hex_color: "#89b4fa" }
+        FileCategory.Image => FileIconBadge { symbol: "photo", badge: "IMG", hex_color: "#f472b6" }
+        FileCategory.Video => FileIconBadge { symbol: "film", badge: "VID", hex_color: "#a78bfa" }
+        FileCategory.Audio => FileIconBadge { symbol: "music.note", badge: "AUD", hex_color: "#fbbf24" }
+        FileCategory.Archive => FileIconBadge { symbol: "archivebox", badge: "ARC", hex_color: "#94a3b8" }
+        FileCategory.Markdown => FileIconBadge { symbol: "doc.richtext", badge: "MD", hex_color: "#cba6f7" }
+        FileCategory.Code => FileIconBadge { symbol: "chevron.left.forwardslash.chevron.right", badge: "SRC", hex_color: "#60a5fa" }
+        FileCategory.Data => FileIconBadge { symbol: "curlybraces", badge: "DAT", hex_color: "#6ee7b7" }
+        FileCategory.Document => FileIconBadge { symbol: "doc.text", badge: "DOC", hex_color: "#93c5fd" }
+        FileCategory.Other => FileIconBadge { symbol: "doc", badge: "FILE", hex_color: "#94a3b8" }
+    }
+}

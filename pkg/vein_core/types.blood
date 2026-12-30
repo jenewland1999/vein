@@ -1,0 +1,1003 @@
+namespace vein.core
+
+@derive(Eq, Show, Copy, std.Json)
+pub enum ViewMode {
+    Details
+    Gallery
+    Grid
+}
+
+@derive(Eq, Show, Copy, std.Json)
+pub enum Density {
+    Compact
+    Balanced
+    Spacious
+    Touch
+}
+
+@derive(Eq, Show, Copy)
+pub struct DensityMetrics {
+    row_height: f32
+    grid_card_w: f32
+    grid_card_h: f32
+    icon_size: f32
+    font_size: f32
+    meta_font_size: f32
+    pad_x: f32
+    gap: f32
+}
+
+pub fn density_metrics(d: Density) -> DensityMetrics {
+    match d {
+        Density.Compact => DensityMetrics {
+            row_height: 28.0
+            grid_card_w: 108.0
+            grid_card_h: 98.0
+            icon_size: 18.0
+            font_size: 12.5
+            meta_font_size: 11.0
+            pad_x: 10.0
+            gap: 4.0
+        }
+        Density.Balanced => DensityMetrics {
+            row_height: 38.0
+            grid_card_w: 132.0
+            grid_card_h: 118.0
+            icon_size: 22.0
+            font_size: 13.5
+            meta_font_size: 12.0
+            pad_x: 14.0
+            gap: 6.0
+        }
+        Density.Spacious => DensityMetrics {
+            row_height: 46.0
+            grid_card_w: 156.0
+            grid_card_h: 138.0
+            icon_size: 26.0
+            font_size: 14.5
+            meta_font_size: 12.5
+            pad_x: 16.0
+            gap: 8.0
+        }
+        Density.Touch => DensityMetrics {
+            row_height: 54.0
+            grid_card_w: 176.0
+            grid_card_h: 156.0
+            icon_size: 32.0
+            font_size: 15.5
+            meta_font_size: 13.0
+            pad_x: 18.0
+            gap: 10.0
+        }
+    }
+}
+
+pub fn density_label(d: Density) -> str {
+    match d {
+        Density.Compact => "Compact"
+        Density.Balanced => "Balanced"
+        Density.Spacious => "Spacious"
+        Density.Touch => "Touch"
+    }
+}
+
+pub fn next_density(d: Density) -> Density {
+    match d {
+        Density.Compact => Density.Balanced
+        Density.Balanced => Density.Spacious
+        Density.Spacious => Density.Touch
+        Density.Touch => Density.Compact
+    }
+}
+
+pub fn prev_density(d: Density) -> Density {
+    match d {
+        Density.Compact => Density.Touch
+        Density.Balanced => Density.Compact
+        Density.Spacious => Density.Balanced
+        Density.Touch => Density.Spacious
+    }
+}
+
+@derive(Eq, Show, Copy, std.Json)
+pub enum DateFormat {
+    Relative
+    MediumDMY
+    MediumMDY
+    NumericDMY
+    NumericMDY
+    ISO
+}
+
+pub fn date_format_label(f: DateFormat) -> str {
+    match f {
+        DateFormat.Relative => "Relative (2h ago)"
+        DateFormat.MediumDMY => "15 Apr 2026"
+        DateFormat.MediumMDY => "Apr 15, 2026"
+        DateFormat.NumericDMY => "15/04/2026"
+        DateFormat.NumericMDY => "04/15/2026"
+        DateFormat.ISO => "2026-04-15 (ISO)"
+    }
+}
+
+@derive(Eq, Show, Copy, std.Json)
+pub enum ClockFormat {
+    System
+    Hour24
+    Hour12
+}
+
+pub fn clock_format_label(c: ClockFormat) -> str {
+    match c {
+        ClockFormat.System => "System"
+        ClockFormat.Hour24 => "24-hour (14:30)"
+        ClockFormat.Hour12 => "12-hour (2:30 PM)"
+    }
+}
+
+@derive(Eq, Show, Copy, std.Json)
+pub enum DateContext {
+    List
+    Inspector
+    Tooltip
+}
+
+@derive(Eq, Show, Copy, std.Json)
+pub enum SortBy {
+    Name
+    Modified
+    Created
+    Size
+    Kind
+}
+
+@derive(Eq, Show, Copy, std.Json)
+pub enum ScrollbarMode {
+    Auto
+    Always
+    Hidden
+}
+
+pub fn scrollbar_mode_label(m: ScrollbarMode) -> str {
+    match m {
+        ScrollbarMode.Auto => "When Scrolling or Hovering"
+        ScrollbarMode.Always => "Always Visible"
+        ScrollbarMode.Hidden => "Always Hidden"
+    }
+}
+
+@derive(Eq, Show, Copy, std.Json)
+pub enum SortDir {
+    Asc
+    Desc
+}
+
+@derive(Eq, Show, Copy, std.Json)
+pub enum ThemeMode {
+    Dark
+    Light
+    Midnight
+    Graphite
+    HighContrast
+}
+
+pub fn theme_label(t: ThemeMode) -> str {
+    match t {
+        ThemeMode.Dark => "Default Dark"
+        ThemeMode.Light => "Default Light"
+        ThemeMode.Midnight => "Midnight"
+        ThemeMode.Graphite => "Warm Graphite"
+        ThemeMode.HighContrast => "High Contrast"
+    }
+}
+
+pub fn next_theme(t: ThemeMode) -> ThemeMode {
+    match t {
+        ThemeMode.Dark => ThemeMode.Light
+        ThemeMode.Light => ThemeMode.Midnight
+        ThemeMode.Midnight => ThemeMode.Graphite
+        ThemeMode.Graphite => ThemeMode.HighContrast
+        ThemeMode.HighContrast => ThemeMode.Dark
+    }
+}
+
+@derive(Eq, Show, Copy, std.Json)
+pub enum IconTheme {
+    Monochrome
+    Vivid
+    BrandBadges
+}
+
+pub fn icon_theme_label(t: IconTheme) -> str {
+    match t {
+        IconTheme.Monochrome => "Monochrome"
+        IconTheme.Vivid => "Vivid Colors"
+        IconTheme.BrandBadges => "Brand Badges"
+    }
+}
+
+@derive(Eq, Show, Copy, std.Json)
+pub enum FileCategory {
+    Folder
+    Code
+    Markdown
+    Image
+    Archive
+    Document
+    Audio
+    Video
+    Data
+    Other
+}
+
+pub fn category_label(c: FileCategory) -> str {
+    match c {
+        FileCategory.Folder => "Folder"
+        FileCategory.Code => "Code"
+        FileCategory.Markdown => "Markdown"
+        FileCategory.Image => "Image"
+        FileCategory.Archive => "Archive"
+        FileCategory.Document => "Document"
+        FileCategory.Audio => "Audio"
+        FileCategory.Video => "Video"
+        FileCategory.Data => "Data"
+        FileCategory.Other => "File"
+    }
+}
+
+@derive(Eq, Show, Copy, std.Json)
+pub enum GitFileState {
+    Clean
+    Modified
+    Added
+    Staged
+    StagedModified
+    Untracked
+    Deleted
+    Renamed
+    Ignored
+    Conflict
+}
+
+pub fn git_badge(st: GitFileState) -> str {
+    match st {
+        GitFileState.Clean => ""
+        GitFileState.Modified => "M"
+        GitFileState.Added => "A"
+        GitFileState.Staged => "S"
+        GitFileState.StagedModified => "MM"
+        GitFileState.Untracked => "U"
+        GitFileState.Deleted => "D"
+        GitFileState.Renamed => "R"
+        GitFileState.Ignored => ""
+        GitFileState.Conflict => "!"
+    }
+}
+
+pub fn git_state_label(st: GitFileState) -> str {
+    match st {
+        GitFileState.Clean => "Committed"
+        GitFileState.Modified => "Dirty"
+        GitFileState.Added => "Staged"
+        GitFileState.Staged => "Staged"
+        GitFileState.StagedModified => "Staged + Dirty"
+        GitFileState.Untracked => "New"
+        GitFileState.Deleted => "Deleted"
+        GitFileState.Renamed => "Renamed"
+        GitFileState.Ignored => "Ignored"
+        GitFileState.Conflict => "Conflict"
+    }
+}
+
+@derive(Eq, Show, Copy, std.Json)
+pub enum PermissionFormat {
+    Human
+    Symbolic
+    Octal
+}
+
+pub fn permission_format_label(f: PermissionFormat) -> str {
+    match f {
+        PermissionFormat.Human => "Human-readable"
+        PermissionFormat.Symbolic => "Symbolic (rwx)"
+        PermissionFormat.Octal => "Octal (644)"
+    }
+}
+
+priv fn octal_from_rwx(rwx: str) -> str {
+    let t = rwx.trim()
+    let off = if t.len() >= 10u64 { 1u64 } else if t.len() == 9u64 { 0u64 } else { return "" }
+    let out = std.bytes.Bytes.with_capacity(3u64)
+    for grp in 0u64..3u64 {
+        let base = off + grp * 3u64
+        let r = t.byte(base)
+        let w = t.byte(base + 1u64)
+        let x = t.byte(base + 2u64)
+        let d: u8 = (if r == 114u8 { 4u8 } else { 0u8 })
+            + (if w == 119u8 { 2u8 } else { 0u8 })
+            + (if x == 120u8 || x == 115u8 || x == 116u8 { 1u8 } else { 0u8 })
+        out.push_byte(48u8 + d)
+    }
+    out.to_str() ?? ""
+}
+
+priv fn normalize_octal3(octal: str, rwx: str) -> str {
+    let clean = octal.trim()
+    if clean.len() >= 3u64 {
+        let start = clean.len() - 3u64
+        let d0 = clean.byte(start)
+        let d1 = clean.byte(start + 1u64)
+        let d2 = clean.byte(start + 2u64)
+        if d0 >= 48u8 && d0 <= 55u8 && d1 >= 48u8 && d1 <= 55u8 && d2 >= 48u8 && d2 <= 55u8 {
+            let sub: view str = clean[start..clean.len()]
+            return sub.to_owned()
+        }
+    }
+    octal_from_rwx(rwx)
+}
+
+priv fn perm_digit_human(digit: u8, is_dir: bool) -> str {
+    let base = if digit == 7u8 || digit == 6u8 {
+        "Read & Write"
+    } else if digit == 5u8 || digit == 4u8 {
+        "Read Only"
+    } else if digit == 3u8 || digit == 2u8 {
+        "Write Only"
+    } else {
+        "No Access"
+    }
+    if (digit % 2u8) == 1u8 && !is_dir {
+        "$base (Run)"
+    } else {
+        base
+    }
+}
+
+pub fn format_permissions(rwx: str, octal: str, is_dir: bool, fmt: PermissionFormat) -> str {
+    match fmt {
+        PermissionFormat.Symbolic => {
+            if !rwx.trim().is_empty() { rwx.trim() }
+            else if !octal.trim().is_empty() { octal.trim() }
+            else { "—" }
+        }
+        PermissionFormat.Octal => {
+            let oct3 = normalize_octal3(octal, rwx)
+            if !oct3.is_empty() { oct3 }
+            else if !octal.trim().is_empty() { octal.trim() }
+            else if !rwx.trim().is_empty() { rwx.trim() }
+            else { "—" }
+        }
+        PermissionFormat.Human => {
+            let oct3 = normalize_octal3(octal, rwx)
+            if oct3.len() == 3u64 {
+                let owner_digit = oct3.byte(0u64) - 48u8
+                return perm_digit_human(owner_digit, is_dir)
+            }
+            if !rwx.trim().is_empty() { rwx.trim() } else { "—" }
+        }
+    }
+}
+
+pub fn format_permissions_detail(rwx: str, octal: str, is_dir: bool) -> str {
+    let oct3 = normalize_octal3(octal, rwx)
+    if oct3.len() == 3u64 {
+        let u = perm_digit_human(oct3.byte(0u64) - 48u8, is_dir)
+        let g = perm_digit_human(oct3.byte(1u64) - 48u8, is_dir)
+        let o = perm_digit_human(oct3.byte(2u64) - 48u8, is_dir)
+        return "Owner: $u · Group: $g · Others: $o ($oct3)"
+    }
+    if !rwx.trim().is_empty() { rwx.trim() } else { "—" }
+}
+
+@derive(Eq, Show, Copy, std.Json)
+pub enum ArchiveDefaultAction {
+    Browse
+    ExtractFolderKeep
+    ExtractFolderDelete
+    ExtractHereKeep
+    ExtractHereDelete
+    AskEveryTime
+}
+
+pub fn archive_action_label(a: ArchiveDefaultAction) -> str {
+    match a {
+        ArchiveDefaultAction.Browse => "Browse Inside Archive"
+        ArchiveDefaultAction.ExtractFolderKeep => "Extract to Folder & Keep Archive"
+        ArchiveDefaultAction.ExtractFolderDelete => "Extract to Folder & Delete Archive"
+        ArchiveDefaultAction.ExtractHereKeep => "Extract Here & Keep Archive"
+        ArchiveDefaultAction.ExtractHereDelete => "Extract Here & Delete Archive"
+        ArchiveDefaultAction.AskEveryTime => "Ask Every Time"
+    }
+}
+
+@derive(Eq, Show, std.Json)
+pub struct InstalledApp {
+    name: str
+    path: str
+    recommended: bool = false
+}
+
+priv fn strip_app_suffix(raw: str) -> str {
+    if raw.ends_with(".app") && raw.len() > 4u64 {
+        let sub: view str = raw[0u64..(raw.len() - 4u64)]
+        return sub.to_owned()
+    }
+    raw.clone()
+}
+
+pub fn parse_installed_apps(raw: str) -> Vec<InstalledApp> {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() { return [] }
+    if trimmed.starts_with("[") {
+        if (try { Option<Vec<InstalledApp>>.Some(std.json.decode<Vec<InstalledApp>>(trimmed)?) } catch { _ => Option<Vec<InstalledApp>>.None }) is .Some(decoded) {
+            return decoded
+        }
+    }
+    let apps: Vec<InstalledApp> = []
+    let seen: Vec<str> = []
+    for line in trimmed.split("\n") {
+        let ln = line.trim()
+        if ln.is_empty() { continue }
+        let parts = ln.split("\t")
+        let name = ""
+        let path = ""
+        let rec = false
+        if parts.len() >= 2u64 {
+            let p0 = parts[0].trim()
+            let p1 = parts[1].trim()
+            if p0.starts_with("/") && !p1.starts_with("/") {
+                path = p0
+                name = strip_app_suffix(p1)
+            } else {
+                name = strip_app_suffix(p0)
+                path = if p1.is_empty() { p0.clone() } else { p1 }
+            }
+            if parts.len() >= 3u64 {
+                let f = ascii_lower(parts[2].trim())
+                rec = f == "1" || f == "true" || f == "yes" || f == "recommended"
+            }
+        } else {
+            let p0 = parts[0].trim()
+            if p0.starts_with("/") {
+                path = p0.clone()
+                name = strip_app_suffix(leaf_name(p0))
+            } else {
+                name = strip_app_suffix(p0)
+                path = p0
+            }
+        }
+        if name.is_empty() { continue }
+        let key = if path.is_empty() { name.clone() } else { path.clone() }
+        let dup = false
+        for s in seen { if s == key { dup = true; break } }
+        if dup { continue }
+        seen.push(key)
+        apps.push(InstalledApp { name: move name, path: move path, recommended: rec })
+    }
+    apps
+}
+
+@derive(Eq, Show, Copy, std.Json)
+pub enum OpenWithScope {
+    Once
+    UntilRestart
+    ThisFile
+    FileTypeVein
+    SystemDefault
+}
+
+pub fn open_with_scope_label(s: OpenWithScope) -> str {
+    match s {
+        OpenWithScope.Once => "Just this once"
+        OpenWithScope.UntilRestart => "Until Vein restarts"
+        OpenWithScope.ThisFile => "Always for this file"
+        OpenWithScope.FileTypeVein => "Always for this file type in Vein"
+        OpenWithScope.SystemDefault => "Always across macOS (System Default)"
+    }
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Entry {
+    name: str
+    path: str
+    is_dir: bool
+    is_symlink: bool
+    hidden: bool
+    size: u64
+    modified_ns: i64
+    created_ns: i64 = 0i64
+    last_opened_ns: i64 = 0i64
+    owner: str = ""
+    permissions: str = ""
+    permissions_octal: str = ""
+    folder_color: u8 = 0u8
+    folder_icon: str = ""
+    folder_desc: str = ""
+    ext: str
+    category: FileCategory
+    git_state: GitFileState = GitFileState.Clean
+    is_cut: bool = false
+}
+
+@derive(Eq, Show, std.Json)
+pub struct GitSummary {
+    is_repo: bool = false
+    root: str = ""
+    branch: str = ""
+    ahead: u64 = 0u64
+    behind: u64 = 0u64
+    modified_count: u64 = 0u64
+    staged_count: u64 = 0u64
+    untracked_count: u64 = 0u64
+}
+
+@derive(Eq, Show, Copy, std.Json)
+pub enum PlaceKind {
+    Home
+    Personal
+    Favorite
+    Vault
+    Volume
+    Cloud
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Place {
+    id: str
+    label: str
+    path: str
+    kind: PlaceKind
+    icon: str
+    detail: str = ""
+    free_bytes: u64 = 0u64
+    total_bytes: u64 = 0u64
+    is_vault: bool = false
+    is_locked: bool = false
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Breadcrumb {
+    label: str
+    path: str
+}
+
+@derive(Eq, Show, Copy, std.Json)
+pub enum CollisionPolicy {
+    Fail
+    KeepBoth
+    Replace
+    Skip
+}
+
+@derive(Eq, Show, std.Json)
+pub enum VeinError {
+    NotFound { path: str }
+    AlreadyExists { path: str }
+    PermissionDenied { path: str }
+    InvalidInput { detail: str }
+    Io { detail: str }
+    Unsupported { detail: str }
+}
+
+pub fn error_message(e: VeinError) -> str {
+    match e {
+        VeinError.NotFound { path } => "Not found: $path"
+        VeinError.AlreadyExists { path } => "Already exists: $path"
+        VeinError.PermissionDenied { path } => "Permission denied: $path"
+        VeinError.InvalidInput { detail } => "Invalid input: $detail"
+        VeinError.Io { detail } => "I/O error: $detail"
+        VeinError.Unsupported { detail } => "Unsupported: $detail"
+    }
+}
+
+pub fn from_io_error(e: std.sys.IoError) -> VeinError {
+    match e.kind {
+        std.sys.IoKind.NotFound => VeinError.NotFound { path: e.path.clone() }
+        std.sys.IoKind.Exists => VeinError.AlreadyExists { path: e.path.clone() }
+        std.sys.IoKind.Denied => VeinError.PermissionDenied { path: e.path.clone() }
+        _ => VeinError.Io { detail: "${std.sys.IoKind.message(e.kind)}: ${e.path}" }
+    }
+}
+
+pub fn ascii_lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if b >= 65u8 && b <= 90u8 {
+            out.push_byte(b + 32u8)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() ?? s.clone()
+}
+
+pub fn ascii_upper(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if b >= 97u8 && b <= 122u8 {
+            out.push_byte(b - 32u8)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() ?? s.clone()
+}
+
+pub fn parse_i64(s: str) -> i64 {
+    let t = s.trim()
+    if t.is_empty() { return 0i64 }
+    let neg = false
+    let start = 0u64
+    if t.byte(0u64) == 45u8 {
+        neg = true
+        start = 1u64
+    } else if t.byte(0u64) == 43u8 {
+        start = 1u64
+    }
+    let acc: i64 = 0i64
+    for i in start..t.len() {
+        let b = t.byte(i)
+        if b < 48u8 || b > 57u8 { break }
+        acc = acc * 10i64 + (b - 48u8).to_i64()
+    }
+    if neg { -acc } else { acc }
+}
+
+pub fn extract_ext(name: str) -> str {
+    let n = name.len()
+    if n == 0u64 { return "" }
+    let last_dot: Option<u64> = .None
+    for i in 0u64..n {
+        if name.byte(i) == 46u8 {
+            last_dot = .Some(i)
+        }
+    }
+    let .Some(dot) = last_dot else { return "" }
+    if dot == 0u64 || dot + 1u64 >= n { return "" }
+    let tail: view str = name[(dot + 1u64)..n]
+    ascii_lower(tail.to_owned())
+}
+
+pub fn classify_ext(is_dir: bool, ext: str) -> FileCategory {
+    if is_dir { return FileCategory.Folder }
+    if ext == "md" || ext == "markdown" || ext == "mdx" { return FileCategory.Markdown }
+    if ext == "blood" || ext == "rs" || ext == "ts" || ext == "tsx" || ext == "js" || ext == "jsx"
+        || ext == "py" || ext == "go" || ext == "c" || ext == "h" || ext == "cc" || ext == "cpp"
+        || ext == "m" || ext == "mm" || ext == "swift" || ext == "sh" || ext == "zsh" || ext == "bash"
+        || ext == "sql" || ext == "html" || ext == "css" || ext == "scss" || ext == "java" || ext == "kt"
+        || ext == "rb" || ext == "lua" || ext == "zig" || ext == "diff" || ext == "patch" {
+        return FileCategory.Code
+    }
+    if ext == "json" || ext == "toml" || ext == "yaml" || ext == "yml" || ext == "xml" || ext == "csv"
+        || ext == "tsv" || ext == "env" || ext == "ini" || ext == "lock" || ext == "sqlite" || ext == "db" {
+        return FileCategory.Data
+    }
+    if ext == "png" || ext == "jpg" || ext == "jpeg" || ext == "gif" || ext == "webp" || ext == "svg"
+        || ext == "heic" || ext == "heif" || ext == "bmp" || ext == "ico" || ext == "icns"
+        || ext == "tiff" || ext == "tif" || ext == "avif" || ext == "jxl" || ext == "jp2"
+        || ext == "j2k" || ext == "psd" || ext == "dng" || ext == "raw" {
+        return FileCategory.Image
+    }
+    if ext == "zip" || ext == "tar" || ext == "gz" || ext == "tgz" || ext == "zst" || ext == "xz"
+        || ext == "bz2" || ext == "7z" || ext == "rar" || ext == "dmg" || ext == "pkg" {
+        return FileCategory.Archive
+    }
+    if ext == "pdf" || ext == "txt" || ext == "rtf" || ext == "doc" || ext == "docx" || ext == "xls"
+        || ext == "xlsx" || ext == "ppt" || ext == "pptx" || ext == "pages" || ext == "numbers"
+        || ext == "key" || ext == "eml" || ext == "msg" || ext == "odt" || ext == "ods"
+        || ext == "odp" || ext == "epub" {
+        return FileCategory.Document
+    }
+    if ext == "mp3" || ext == "wav" || ext == "flac" || ext == "m4a" || ext == "aac" || ext == "ogg" {
+        return FileCategory.Audio
+    }
+    if ext == "mp4" || ext == "mov" || ext == "mkv" || ext == "webm" || ext == "avi" || ext == "m4v"
+        || ext == "flv" || ext == "ts" || ext == "mts" || ext == "wmv" || ext == "mpg"
+        || ext == "mpeg" || ext == "3gp" {
+        return FileCategory.Video
+    }
+    FileCategory.Other
+}
+
+/// Returns true for all non-binary text/code/config/markdown formats that Vein's built-in
+/// lightweight editor handles instantaneously by default.
+pub fn is_text_editable_file(name: str, ext: str) -> bool {
+    let low_ext = ascii_lower(ext)
+    if low_ext == "txt" || low_ext == "md" || low_ext == "markdown" || low_ext == "mdx"
+        || low_ext == "json" || low_ext == "jsonc" || low_ext == "yaml" || low_ext == "yml"
+        || low_ext == "toml" || low_ext == "ini" || low_ext == "cfg" || low_ext == "conf"
+        || low_ext == "env" || low_ext == "xml" || low_ext == "csv" || low_ext == "tsv"
+        || low_ext == "log" || low_ext == "lock" || low_ext == "blood" || low_ext == "rs"
+        || low_ext == "ts" || low_ext == "tsx" || low_ext == "js" || low_ext == "jsx"
+        || low_ext == "mjs" || low_ext == "cjs" || low_ext == "py" || low_ext == "go"
+        || low_ext == "c" || low_ext == "h" || low_ext == "cc" || low_ext == "cpp" || low_ext == "hpp"
+        || low_ext == "m" || low_ext == "mm" || low_ext == "swift" || low_ext == "sh"
+        || low_ext == "zsh" || low_ext == "bash" || low_ext == "fish" || low_ext == "sql"
+        || low_ext == "html" || low_ext == "htm" || low_ext == "css" || low_ext == "scss"
+        || low_ext == "java" || low_ext == "kt" || low_ext == "rb" || low_ext == "lua"
+        || low_ext == "zig" || low_ext == "diff" || low_ext == "patch" || low_ext == "svg"
+        || low_ext == "graphql" || low_ext == "prisma" || low_ext == "dockerfile" || low_ext == "makefile"
+        || low_ext == "gitignore" || low_ext == "dockerignore" || low_ext == "editorconfig" || low_ext == "npmrc" {
+        return true
+    }
+    let low_name = ascii_lower(name)
+    low_name == "dockerfile" || low_name == "makefile" || low_name == "readme" || low_name == "license"
+        || low_name == "justfile" || low_name == "procfile" || low_name == ".env" || low_name.starts_with(".env.")
+        || low_name == ".gitignore" || low_name == ".dockerignore" || low_name == ".npmrc" || low_name == ".zshrc"
+        || low_name == ".bashrc" || low_name == ".gitconfig"
+}
+
+pub fn is_media_entry(e: Entry) -> bool {
+    !e.is_dir && (e.category == FileCategory.Image || e.category == FileCategory.Video)
+}
+
+/// Returns true when a folder consists primarily of photos/videos (>=50% of non-folder files and >=2 media items),
+/// triggering Vein's smart automatic Gallery View unless the user pinned a custom view.
+pub fn is_media_heavy_entries(entries: [Entry]) -> bool {
+    let media_count: u64 = 0u64
+    let file_count: u64 = 0u64
+    for e in entries {
+        if e.is_dir { continue }
+        file_count += 1u64
+        if e.category == FileCategory.Image || e.category == FileCategory.Video {
+            media_count += 1u64
+        }
+    }
+    media_count >= 2u64 && (media_count * 2u64) >= file_count
+}
+
+pub fn format_size(bytes: u64) -> str {
+    if bytes < 1024u64 { return "$bytes B" }
+    if bytes < 1048576u64 {
+        let kb = bytes / 1024u64
+        let tenths = ((bytes % 1024u64) * 10u64) / 1024u64
+        if kb < 10u64 { return "$kb.$tenths KB" }
+        return "$kb KB"
+    }
+    if bytes < 1073741824u64 {
+        let mb = bytes / 1048576u64
+        let tenths = ((bytes % 1048576u64) * 10u64) / 1048576u64
+        if mb < 100u64 { return "$mb.$tenths MB" }
+        return "$mb MB"
+    }
+    let gb = bytes / 1073741824u64
+    let tenths = ((bytes % 1073741824u64) * 10u64) / 1073741824u64
+    "$gb.$tenths GB"
+}
+
+pub fn format_exact_bytes(bytes: u64) -> str {
+    let raw = "$bytes"
+    let n = raw.len()
+    if n <= 3u64 { return "$raw bytes" }
+    let out = std.bytes.Bytes.with_capacity(n + 12u64)
+    for i in 0u64..n {
+        if i > 0u64 && ((n - i) % 3u64) == 0u64 {
+            out.push_byte(44u8)
+        }
+        out.push_byte(raw.byte(i))
+    }
+    out.push_str(" bytes")
+    out.to_str() ?? "$raw bytes"
+}
+
+priv fn pad2_i64(v: i64) -> str {
+    if v < 10i64 { "0$v" } else { "$v" }
+}
+
+priv struct CivilDateTime {
+    year: i64
+    month: i64
+    day: i64
+    hour: i64
+    minute: i64
+    day_num: i64
+}
+
+priv fn civil_from_ns(ts_ns: i64) -> CivilDateTime {
+    let secs = ts_ns / 1000000000i64
+    let days = secs / 86400i64
+    let rem = secs % 86400i64
+    let rem_pos = if rem < 0i64 { rem + 86400i64 } else { rem }
+    let adj_days = if rem < 0i64 { days - 1i64 } else { days }
+    let hh = rem_pos / 3600i64
+    let mm = (rem_pos % 3600i64) / 60i64
+
+    // Howard Hinnant civil_from_days algorithm (exact proleptic Gregorian calendar)
+    let z = adj_days + 719468i64
+    let era = (if z >= 0i64 { z } else { z - 146096i64 }) / 146097i64
+    let doe = z - era * 146097i64
+    let yoe = (doe - doe / 1460i64 + doe / 36524i64 - doe / 146096i64) / 365i64
+    let y = yoe + era * 400i64
+    let doy = doe - (365i64 * yoe + yoe / 4i64 - yoe / 100i64)
+    let mp = (5i64 * doy + 2i64) / 153i64
+    let d = doy - (153i64 * mp + 2i64) / 5i64 + 1i64
+    let m = mp + (if mp < 10i64 { 3i64 } else { -9i64 })
+    let yr = y + (if m <= 2i64 { 1i64 } else { 0i64 })
+    CivilDateTime { year: yr, month: m, day: d, hour: hh, minute: mm, day_num: adj_days }
+}
+
+priv fn month_short(m: i64) -> str {
+    if m == 1i64 { return "Jan" }
+    if m == 2i64 { return "Feb" }
+    if m == 3i64 { return "Mar" }
+    if m == 4i64 { return "Apr" }
+    if m == 5i64 { return "May" }
+    if m == 6i64 { return "Jun" }
+    if m == 7i64 { return "Jul" }
+    if m == 8i64 { return "Aug" }
+    if m == 9i64 { return "Sep" }
+    if m == 10i64 { return "Oct" }
+    if m == 11i64 { return "Nov" }
+    "Dec"
+}
+
+priv fn format_clock(hh: i64, mm: i64, clock: ClockFormat) -> str {
+    match clock {
+        ClockFormat.Hour12 => {
+            let suffix = if hh >= 12i64 { "PM" } else { "AM" }
+            let h12 = if hh == 0i64 { 12i64 } else if hh > 12i64 { hh - 12i64 } else { hh }
+            "$h12:${pad2_i64(mm)} $suffix"
+        }
+        _ => "${pad2_i64(hh)}:${pad2_i64(mm)}"
+    }
+}
+
+/// Formats a Unix UTC nanosecond timestamp according to Vein's configurable date & clock
+/// preferences, automatically omitting the current year in compact list rows and supporting
+/// human-friendly "Today, 14:30" / "Yesterday, 14:30" labels.
+pub fn format_date(
+    ts_ns: i64,
+    now_ns: i64,
+    fmt: DateFormat,
+    clock: ClockFormat,
+    use_relative_recent: bool,
+    ctx: DateContext
+) -> str {
+    if ts_ns <= 0i64 { return "—" }
+    let dt = civil_from_ns(ts_ns)
+    let now_dt = if now_ns > 0i64 { civil_from_ns(now_ns) } else { dt }
+    let time_str = format_clock(dt.hour, dt.minute, clock)
+    let same_year = now_ns > 0i64 && dt.year == now_dt.year
+    let include_year = ctx != DateContext.List || !same_year
+
+    if fmt == DateFormat.Relative {
+        if ctx == DateContext.Tooltip {
+            return "${dt.day} ${month_short(dt.month)} ${dt.year}, $time_str"
+        }
+        let diff_ns = if now_ns >= ts_ns { now_ns - ts_ns } else { 0i64 }
+        let days = (diff_ns / 86400000000000i64).to_u64()
+        if days < 14u64 {
+            return format_relative_time(ts_ns, now_ns)
+        }
+        if include_year {
+            return "${dt.day} ${month_short(dt.month)} ${dt.year}"
+        }
+        return "${dt.day} ${month_short(dt.month)}"
+    }
+
+    if use_relative_recent && ctx != DateContext.Tooltip && now_ns > 0i64 {
+        if dt.day_num == now_dt.day_num {
+            return "Today, $time_str"
+        }
+        if dt.day_num + 1i64 == now_dt.day_num {
+            return "Yesterday, $time_str"
+        }
+    }
+
+    match fmt {
+        DateFormat.MediumDMY => {
+            if include_year {
+                "${dt.day} ${month_short(dt.month)} ${dt.year}, $time_str"
+            } else {
+                "${dt.day} ${month_short(dt.month)}, $time_str"
+            }
+        }
+        DateFormat.MediumMDY => {
+            if include_year {
+                "${month_short(dt.month)} ${dt.day}, ${dt.year}, $time_str"
+            } else {
+                "${month_short(dt.month)} ${dt.day}, $time_str"
+            }
+        }
+        DateFormat.NumericDMY => "${pad2_i64(dt.day)}/${pad2_i64(dt.month)}/${dt.year}, $time_str"
+        DateFormat.NumericMDY => "${pad2_i64(dt.month)}/${pad2_i64(dt.day)}/${dt.year}, $time_str"
+        DateFormat.ISO => "${dt.year}-${pad2_i64(dt.month)}-${pad2_i64(dt.day)} $time_str"
+        DateFormat.Relative => format_relative_time(ts_ns, now_ns)
+    }
+}
+
+/// Formats a greeting date for the Home header (e.g. "Thursday, 24 Dec").
+pub fn format_home_date(now_ns: i64) -> str {
+    if now_ns <= 0i64 { return "" }
+    let dt = civil_from_ns(now_ns)
+    // 1970-01-01 was Thursday (4)
+    let wd = ((dt.day_num + 4i64) % 7i64 + 7i64) % 7i64
+    let day_name = if wd == 0i64 { "Sunday" }
+        else if wd == 1i64 { "Monday" }
+        else if wd == 2i64 { "Tuesday" }
+        else if wd == 3i64 { "Wednesday" }
+        else if wd == 4i64 { "Thursday" }
+        else if wd == 5i64 { "Friday" }
+        else { "Saturday" }
+    "$day_name, ${dt.day} ${month_short(dt.month)}"
+}
+
+/// Formats a Unix UTC nanosecond timestamp into an absolute ISO-like timestamp `YYYY-MM-DD HH:MM`.
+pub fn format_absolute_time(ts_ns: i64) -> str {
+    if ts_ns <= 0i64 { return "—" }
+    let dt = civil_from_ns(ts_ns)
+    "${dt.year}-${pad2_i64(dt.month)}-${pad2_i64(dt.day)} ${pad2_i64(dt.hour)}:${pad2_i64(dt.minute)}"
+}
+
+pub fn format_relative_time(modified_ns: i64, now_ns: i64) -> str {
+    if modified_ns <= 0i64 { return "—" }
+    let diff_ns = if now_ns >= modified_ns { now_ns - modified_ns } else { 0i64 }
+    let secs = (diff_ns / 1000000000i64).to_u64()
+    if secs < 60u64 { return "Just now" }
+    let mins = secs / 60u64
+    if mins < 60u64 { return "${mins}m ago" }
+    let hours = mins / 60u64
+    if hours < 24u64 { return "${hours}h ago" }
+    let days = hours / 24u64
+    if days == 1u64 { return "Yesterday" }
+    if days < 14u64 { return "${days}d ago" }
+    if days < 30u64 {
+        let weeks = days / 7u64
+        return "${weeks}w ago"
+    }
+    let months = days / 30u64
+    if months < 12u64 { return "${months}mo ago" }
+    let years = days / 365u64
+    "${years}y ago"
+}
+
+pub fn leaf_name(path: str) -> str {
+    let n = path.len()
+    if n == 0u64 { return "" }
+    let end = n
+    while end > 1u64 && path.byte(end - 1u64) == 47u8 {
+        end -= 1u64
+    }
+    if end == 1u64 && path.byte(0u64) == 47u8 { return "/" }
+    let slash: Option<u64> = .None
+    for i in 0u64..end {
+        if path.byte(i) == 47u8 { slash = .Some(i) }
+    }
+    match slash {
+        .Some(idx) => {
+            let tail: view str = path[(idx + 1u64)..end]
+            tail.to_owned()
+        }
+        .None => {
+            let whole: view str = path[0u64..end]
+            whole.to_owned()
+        }
+    }
+}
+
+pub fn parent_dir(path: str) -> Option<str> {
+    let n = path.len()
+    if n == 0u64 || path == "/" { return .None }
+    let end = n
+    while end > 1u64 && path.byte(end - 1u64) == 47u8 {
+        end -= 1u64
+    }
+    if end == 1u64 && path.byte(0u64) == 47u8 { return .None }
+    let slash: Option<u64> = .None
+    for i in 0u64..end {
+        if path.byte(i) == 47u8 { slash = .Some(i) }
+    }
+    match slash {
+        .Some(idx) => {
+            if idx == 0u64 {
+                .Some("/")
+            } else {
+                let p: view str = path[0u64..idx]
+                .Some(p.to_owned())
+            }
+        }
+        .None => .None
+    }
+}

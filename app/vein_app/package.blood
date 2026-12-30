@@ -1,0 +1,15 @@
+Package {
+    name: "vein.app"
+    src: "."
+    entry: "vein.app.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Stdio]
+    deps: [
+        Dep { name: "vein.core", caps: [.Env, .Fs, .Process] }
+        Dep { name: "vein.macos", caps: [.Env, .Fs, .Process], allow_ffi: true }
+        Dep { name: "syntax", source: .Blood }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.desktop", source: .Blood, allow_ffi: true }
+        Dep { name: "watch", source: .Blood, caps: [.Clock, .Env, .Fs], allow_ffi: true }
+    ]
+}

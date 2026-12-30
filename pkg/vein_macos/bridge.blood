@@ -1,0 +1,677 @@
+namespace vein.macos
+
+pub shareable extern service VeinMacSys {
+    fn trash_item(path: [u8], mut out: [u8]) -> i64 = "vein_mac_trash_item"
+    fn open_path(path: [u8]) -> i32 = "vein_mac_open_path"
+    fn open_with_app(path: [u8], app: [u8]) -> i32 = "vein_mac_open_with_app"
+    fn open_in_terminal(dir: [u8], term: [u8]) -> i32 = "vein_mac_open_in_terminal"
+    fn quick_look(path: [u8]) -> i32 = "vein_mac_quick_look"
+    fn copy_text(text: [u8]) -> i32 = "vein_mac_copy_text"
+    fn copy_image(path: [u8]) -> i32 = "vein_mac_copy_image"
+    fn remove_background(src: [u8], dst: [u8]) -> i32 = "vein_mac_remove_background"
+    fn audio_toggle(path: [u8]) -> i32 = "vein_mac_audio_toggle"
+    fn audio_stop() -> i32 = "vein_mac_audio_stop"
+    fn audio_is_playing() -> i32 = "vein_mac_audio_is_playing"
+    fn transcribe_audio(path: [u8], mut out: [u8]) -> i64 = "vein_mac_transcribe_audio"
+    fn decode_thumbnail(path: [u8], max_dim: u32, mut out_rgba: [u8], mut out_wh: [u32]) -> i64 = "vein_mac_decode_thumbnail"
+    fn install_right_click_monitor() -> i32 = "vein_mac_install_right_click_monitor"
+    fn poll_right_click(mut out_xy: [f32]) -> i32 = "vein_mac_poll_right_click"
+    fn show_context_menu(spec: [u8], mut out: [u8]) -> i64 = "vein_mac_show_context_menu"
+    fn detect_app_installed(app: [u8]) -> i32 = "vein_mac_detect_app_installed"
+    fn file_birthtime_ns(path: [u8]) -> i64 = "vein_mac_file_birthtime_ns"
+    fn read_image_metadata(path: [u8], mut out: [u8]) -> i64 = "vein_mac_read_image_metadata"
+    fn compute_file_hash(path: [u8], alg: [u8], mut out: [u8]) -> i64 = "vein_mac_compute_file_hash"
+    fn copy_file_base64(path: [u8]) -> i32 = "vein_mac_copy_file_base64"
+    fn generate_alt_text(path: [u8], mut out: [u8]) -> i64 = "vein_mac_generate_alt_text"
+    fn list_dir_fast(dir: [u8], show_hidden: i32, mut out: [u8]) -> i64 = "vein_mac_list_dir_fast"
+    fn disk_usage(path: [u8], mut out_ft: [u64]) -> i32 = "vein_mac_disk_usage"
+    fn request_thumbnail(path: [u8], max_dim: u32) -> i32 = "vein_mac_request_thumbnail"
+    fn poll_thumbnail(mut out_path: [u8], mut out_rgba: [u8], mut out_meta: [u32]) -> i32 = "vein_mac_poll_thumbnail"
+    fn get_xattr(path: [u8], name: [u8], mut out: [u8]) -> i64 = "vein_mac_get_xattr"
+    fn set_xattr(path: [u8], name: [u8], val: [u8]) -> i32 = "vein_mac_set_xattr"
+    fn authenticate_biometrics(reason: [u8]) -> i32 = "vein_mac_authenticate_biometrics"
+    fn pbkdf2_derive(pass: [u8], salt: [u8], mut out: [u8]) -> i64 = "vein_mac_pbkdf2_derive"
+    fn random_hex(byte_count: u32, mut out: [u8]) -> i64 = "vein_mac_random_hex"
+    fn vault_encrypt_file(src: [u8], dst: [u8], key: [u8]) -> i32 = "vein_mac_vault_encrypt_file"
+    fn vault_decrypt_file(src: [u8], dst: [u8], key: [u8]) -> i32 = "vein_mac_vault_decrypt_file"
+    fn keychain_set(acct: [u8], val: [u8]) -> i32 = "vein_mac_keychain_set"
+    fn keychain_get(acct: [u8], mut out: [u8]) -> i64 = "vein_mac_keychain_get"
+    fn poll_middle_click(mut out_xy: [f32]) -> i32 = "vein_mac_poll_middle_click"
+    fn cursor_pos(mut out_xy: [f32]) -> i32 = "vein_mac_cursor_pos"
+    fn window_title_at_screen(sx: f32, sy: f32, mut out: [u8]) -> i64 = "vein_mac_window_title_at_screen"
+    fn window_title_at_screen_excluding(sx: f32, sy: f32, ex: [u8], mut out: [u8]) -> i64 = "vein_mac_window_title_at_screen_excluding"
+    fn is_cursor_outside_key_window() -> i32 = "vein_mac_is_cursor_outside_key_window"
+    fn current_username(mut out: [u8]) -> i64 = "vein_mac_current_username"
+    fn stat_path(path: [u8], mut out: [u8]) -> i64 = "vein_mac_stat_path"
+    fn has_default_app(path: [u8]) -> i32 = "vein_mac_has_default_app"
+    fn list_installed_apps(file: [u8], mut out: [u8]) -> i64 = "vein_mac_list_installed_apps"
+    fn set_system_default_app(path_or_ext: [u8], app: [u8]) -> i32 = "vein_mac_set_system_default_app"
+    fn pqc_keygen(mut out: [u8]) -> i64 = "vein_mac_pqc_keygen"
+    fn pqc_encap(ek_hex: [u8], mut out: [u8]) -> i64 = "vein_mac_pqc_encap"
+    fn pqc_decap(dk_hex: [u8], ct_hex: [u8], mut out: [u8]) -> i64 = "vein_mac_pqc_decap"
+    fn pbkdf2_sha512_derive(pass: [u8], salt: [u8], mut out: [u8]) -> i64 = "vein_mac_pbkdf2_sha512_derive"
+    fn generate_password(length: u32, mut out: [u8]) -> i64 = "vein_mac_generate_password"
+    fn vault_encrypt_file_v2(src: [u8], dst: [u8], key: [u8]) -> i32 = "vein_mac_vault_encrypt_file_v2"
+    fn vault_decrypt_file_v2(src: [u8], dst: [u8], key: [u8]) -> i32 = "vein_mac_vault_decrypt_file_v2"
+    fn activate_app() -> i32 = "vein_mac_activate_app"
+    fn set_thumbnail_viewport(paths: [u8], max_dim: u32, gen: u64) -> i32 = "vein_mac_set_thumbnail_viewport"
+    fn pdf_page_count(path: [u8]) -> u64 = "vein_mac_pdf_page_count"
+    fn render_pdf_page(path: [u8], page_idx: u64, max_dim: u32, mut out_rgba: [u8], mut out_wh: [u32]) -> i64 = "vein_mac_render_pdf_page"
+    fn video_info(path: [u8], mut out: [u8]) -> i64 = "vein_mac_video_info"
+    fn video_decode_frame(path: [u8], time_ms: u64, max_dim: u32, mut out_rgba: [u8], mut out_wh: [u32]) -> i64 = "vein_mac_video_decode_frame"
+    fn video_audio_play(path: [u8], time_ms: u64) -> i32 = "vein_mac_video_audio_play"
+    fn video_audio_pause() -> i32 = "vein_mac_video_audio_pause"
+    fn video_audio_stop() -> i32 = "vein_mac_video_audio_stop"
+    fn video_audio_time_ms() -> u64 = "vein_mac_video_audio_time_ms"
+    fn qlmanage_thumbnail(path: [u8], max_dim: u32, mut out_rgba: [u8], mut out_wh: [u32]) -> i64 = "vein_mac_qlmanage_thumbnail"
+    fn create_symlink(link: [u8], target: [u8]) -> i32 = "vein_mac_create_symlink"
+}
+
+pub fn encode_menu_spec(items: [vein.core.ContextMenuItem]) -> str {
+    let b = std.bytes.Bytes.with_capacity(items.len() * 32u64)
+    for it in items {
+        if it.is_separator {
+            b.push_str("-\n")
+        } else {
+            b.push_str(it.id)
+            b.push_str("\t")
+            b.push_str(it.label)
+            b.push_str("\t")
+            b.push_str(if it.enabled { "1\n" } else { "0\n" })
+        }
+    }
+    b.to_str() ?? ""
+}
+
+/// Live macOS AppKit / ImageIO / AVFoundation / Vision / Speech implementation of `vein.core.MacBridge`.
+pub layer Live: vein.core.MacBridge needs { VeinMacSys } {
+    fn trash_item(path: str) -> vein.core.TrashResult fails { vein.core.VeinError } {
+        let p_bytes = std.bytes.of_str(path)
+        let buf = std.bytes.Bytes.zeroed(4096u64)
+        let dst: [u8] = buf.slice_mut(0u64, 4096u64)
+        let n = VeinMacSys.trash_item(p_bytes.view_of(), mut dst)
+        if n < 0i64 {
+            fail vein.core.VeinError.Io { detail: "Failed to move to Trash: $path" }
+        }
+        let trashed = if n > 0i64 {
+            let len = n.to_u64()
+            std.text.from_utf8_slice(buf.view_of()[0u64..len]) ?? ""
+        } else {
+            ""
+        }
+        vein.core.TrashResult { original_path: path.clone(), trashed_path: trashed }
+    }
+    fn open_path(path: str) fails { vein.core.VeinError } {
+        let p = std.bytes.of_str(path)
+        let rc = VeinMacSys.open_path(p.view_of())
+        if rc != 0i32 {
+            fail vein.core.VeinError.Io { detail: "Failed to open: $path" }
+        }
+    }
+    fn open_with_app(path: str, app_name_or_path: str) fails { vein.core.VeinError } {
+        let p = std.bytes.of_str(path)
+        let a = std.bytes.of_str(app_name_or_path)
+        let rc = VeinMacSys.open_with_app(p.view_of(), a.view_of())
+        if rc != 0i32 {
+            fail vein.core.VeinError.Io { detail: "Failed to open $path with $app_name_or_path" }
+        }
+    }
+    fn open_in_terminal(dir_path: str, terminal_app: str) fails { vein.core.VeinError } {
+        let d = std.bytes.of_str(dir_path)
+        let t = std.bytes.of_str(terminal_app)
+        let rc = VeinMacSys.open_in_terminal(d.view_of(), t.view_of())
+        if rc != 0i32 {
+            fail vein.core.VeinError.Io { detail: "Failed to open terminal $terminal_app at $dir_path" }
+        }
+    }
+    fn quick_look(path: str) fails { vein.core.VeinError } {
+        let p = std.bytes.of_str(path)
+        let rc = VeinMacSys.quick_look(p.view_of())
+        if rc != 0i32 {
+            fail vein.core.VeinError.Io { detail: "Failed to open Quick Look for $path" }
+        }
+    }
+    fn copy_text(text: str) fails { vein.core.VeinError } {
+        let t = std.bytes.of_str(text)
+        let rc = VeinMacSys.copy_text(t.view_of())
+        if rc != 0i32 {
+            fail vein.core.VeinError.Io { detail: "Failed to copy text to clipboard" }
+        }
+    }
+    fn copy_image(path: str) fails { vein.core.VeinError } {
+        let p = std.bytes.of_str(path)
+        let rc = VeinMacSys.copy_image(p.view_of())
+        if rc != 0i32 {
+            fail vein.core.VeinError.Io { detail: "Failed to copy image to clipboard" }
+        }
+    }
+    fn remove_background(src_path: str, dst_path: str) fails { vein.core.VeinError } {
+        let s = std.bytes.of_str(src_path)
+        let d = std.bytes.of_str(dst_path)
+        let rc = VeinMacSys.remove_background(s.view_of(), d.view_of())
+        if rc != 0i32 {
+            fail vein.core.VeinError.Io { detail: "On-device Vision background removal failed (requires macOS 14+)" }
+        }
+    }
+    fn audio_toggle(path: str) -> bool fails { vein.core.VeinError } {
+        let p = std.bytes.of_str(path)
+        let rc = VeinMacSys.audio_toggle(p.view_of())
+        if rc < 0i32 {
+            fail vein.core.VeinError.Io { detail: "Unable to play audio file" }
+        }
+        rc == 1i32
+    }
+    fn audio_stop() {
+        let _ = VeinMacSys.audio_stop()
+    }
+    fn audio_is_playing() -> bool {
+        VeinMacSys.audio_is_playing() == 1i32
+    }
+    fn transcribe_audio(path: str) -> str fails { vein.core.VeinError } {
+        let p = std.bytes.of_str(path)
+        let buf = std.bytes.Bytes.zeroed(16384u64)
+        let dst: [u8] = buf.slice_mut(0u64, 16384u64)
+        let n = VeinMacSys.transcribe_audio(p.view_of(), mut dst)
+        if n == -2i64 {
+            fail vein.core.VeinError.PermissionDenied { path: "macOS Speech Recognition permission needed (System Settings -> Privacy -> Speech Recognition)" }
+        }
+        if n < 0i64 {
+            fail vein.core.VeinError.Io { detail: "On-device speech transcription failed" }
+        }
+        if n == 0i64 { return "" }
+        let len = n.to_u64()
+        std.text.from_utf8_slice(buf.view_of()[0u64..len]) ?? ""
+    }
+    fn decode_thumbnail(path: str, max_dim: u64) -> Option<vein.core.DecodedThumb> {
+        let p = std.bytes.of_str(path)
+        let clamped = if max_dim > 2048u64 { 2048u64 } else if max_dim < 32u64 { 32u64 } else { max_dim }
+        let cap = clamped * clamped * 4u64
+        let buf = std.bytes.Bytes.zeroed(cap)
+        let dst: [u8] = buf.slice_mut(0u64, cap)
+        let wh: Vec<u32> = [0u32, 0u32]
+        let wh_sl: [u32] = wh.items.slice_mut(0u64, 2u64)
+        let n = VeinMacSys.decode_thumbnail(p.view_of(), clamped.to_u32(), mut dst, mut wh_sl)
+        if n <= 0i64 { return .None }
+        let w = wh[0].to_u64()
+        let h = wh[1].to_u64()
+        if w == 0u64 || h == 0u64 { return .None }
+        let len = n.to_u64()
+        let raw_vec = std.bytes.Bytes.into_vec(move buf)
+        raw_vec.truncate(len)
+        .Some(vein.core.DecodedThumb { width: w, height: h, rgba: move raw_vec })
+    }
+    fn install_right_click_monitor() {
+        let _ = VeinMacSys.install_right_click_monitor()
+    }
+    fn poll_right_click() -> Option<vein.core.RightClickPos> {
+        let xy: Vec<f32> = [0.0, 0.0, 0.0]
+        let sl: [f32] = xy.items.slice_mut(0u64, 3u64)
+        let hit = VeinMacSys.poll_right_click(mut sl)
+        if hit == 1i32 {
+            .Some(vein.core.RightClickPos { x: xy[0], y: xy[1], shift_held: xy[2] > 0.5 })
+        } else {
+            .None
+        }
+    }
+    fn show_context_menu(items: [vein.core.ContextMenuItem]) -> Option<str> fails { vein.core.VeinError } {
+        let spec = encode_menu_spec(items)
+        let s_bytes = std.bytes.of_str(spec)
+        let buf = std.bytes.Bytes.zeroed(512u64)
+        let dst: [u8] = buf.slice_mut(0u64, 512u64)
+        let n = VeinMacSys.show_context_menu(s_bytes.view_of(), mut dst)
+        if n < 0i64 {
+            fail vein.core.VeinError.Io { detail: "Context menu must be opened from the main thread" }
+        }
+        if n == 0i64 { return .None }
+        let len = n.to_u64()
+        let id = std.text.from_utf8_slice(buf.view_of()[0u64..len]) ?? ""
+        if id.is_empty() { .None } else { .Some(id) }
+    }
+    fn detect_app_installed(app_name: str) -> bool {
+        let a = std.bytes.of_str(app_name)
+        let found = VeinMacSys.detect_app_installed(a.view_of())
+        found != 0i32
+    }
+    fn file_birthtime_ns(path: str) -> i64 {
+        let p = std.bytes.of_str(path)
+        VeinMacSys.file_birthtime_ns(p.view_of())
+    }
+    fn read_image_metadata(path: str) -> str {
+        let p = std.bytes.of_str(path)
+        let buf = std.bytes.Bytes.zeroed(4096u64)
+        let dst: [u8] = buf.slice_mut(0u64, 4096u64)
+        let n = VeinMacSys.read_image_metadata(p.view_of(), mut dst)
+        if n <= 0i64 { return "" }
+        let len = n.to_u64()
+        std.text.from_utf8_slice(buf.view_of()[0u64..len]) ?? ""
+    }
+    fn compute_file_hash(path: str, alg: str) -> str fails { vein.core.VeinError } {
+        let p = std.bytes.of_str(path)
+        let a = std.bytes.of_str(alg)
+        let buf = std.bytes.Bytes.zeroed(256u64)
+        let dst: [u8] = buf.slice_mut(0u64, 256u64)
+        let n = VeinMacSys.compute_file_hash(p.view_of(), a.view_of(), mut dst)
+        if n <= 0i64 {
+            fail vein.core.VeinError.Io { detail: "Failed to compute $alg hash for $path" }
+        }
+        let len = n.to_u64()
+        std.text.from_utf8_slice(buf.view_of()[0u64..len]) ?? ""
+    }
+    fn copy_file_base64(path: str) fails { vein.core.VeinError } {
+        let p = std.bytes.of_str(path)
+        let rc = VeinMacSys.copy_file_base64(p.view_of())
+        if rc == -2i32 {
+            fail vein.core.VeinError.InvalidInput { detail: "File exceeds 16 MB Base64 clipboard limit" }
+        }
+        if rc != 0i32 {
+            fail vein.core.VeinError.Io { detail: "Failed to copy Base64 for $path" }
+        }
+    }
+    fn generate_alt_text(path: str) -> str fails { vein.core.VeinError } {
+        let p = std.bytes.of_str(path)
+        let buf = std.bytes.Bytes.zeroed(2048u64)
+        let dst: [u8] = buf.slice_mut(0u64, 2048u64)
+        let n = VeinMacSys.generate_alt_text(p.view_of(), mut dst)
+        if n <= 0i64 {
+            fail vein.core.VeinError.Io { detail: "Unable to analyze image for alt text" }
+        }
+        let len = n.to_u64()
+        std.text.from_utf8_slice(buf.view_of()[0u64..len]) ?? ""
+    }
+    fn list_dir_fast(dir: str, show_hidden: bool) -> Option<str> {
+        let d = std.bytes.of_str(dir)
+        let sh = if show_hidden { 1i32 } else { 0i32 }
+        let cap = 524288u64
+        for _attempt in 0u64..4u64 {
+            let buf = std.bytes.Bytes.zeroed(cap)
+            let dst: [u8] = buf.slice_mut(0u64, cap)
+            let n = VeinMacSys.list_dir_fast(d.view_of(), sh, mut dst)
+            if n == -1i64 { return .None }
+            if n == 0i64 { return .Some("") }
+            if n < -1i64 {
+                cap = (-n).to_u64() + 65536u64
+                continue
+            }
+            let len = n.to_u64()
+            return .Some(std.text.from_utf8_slice(buf.view_of()[0u64..len]) ?? "")
+        }
+        .None
+    }
+    fn disk_usage(path: str) -> Option<vein.core.DiskUsage> {
+        let p = std.bytes.of_str(path)
+        let ft: Vec<u64> = [0u64, 0u64]
+        let sl: [u64] = ft.items.slice_mut(0u64, 2u64)
+        let rc = VeinMacSys.disk_usage(p.view_of(), mut sl)
+        if rc != 0i32 || ft[1] == 0u64 { return .None }
+        .Some(vein.core.DiskUsage { free_bytes: ft[0], total_bytes: ft[1] })
+    }
+    fn request_thumbnail(path: str, max_dim: u64) {
+        let p = std.bytes.of_str(path)
+        let clamped = if max_dim > 2048u64 { 2048u64 } else if max_dim < 32u64 { 32u64 } else { max_dim }
+        let _ = VeinMacSys.request_thumbnail(p.view_of(), clamped.to_u32())
+    }
+    fn poll_thumbnail() -> Option<vein.core.AsyncThumbResult> {
+        let pbuf = std.bytes.Bytes.zeroed(2048u64)
+        let pdst: [u8] = pbuf.slice_mut(0u64, 2048u64)
+        let rcap = 16777216u64 // up to 2048x2048x4
+        let rbuf = std.bytes.Bytes.zeroed(rcap)
+        let rdst: [u8] = rbuf.slice_mut(0u64, rcap)
+        let meta: Vec<u32> = [0u32, 0u32, 0u32, 0u32]
+        let msl: [u32] = meta.items.slice_mut(0u64, 4u64)
+        let hit = VeinMacSys.poll_thumbnail(mut pdst, mut rdst, mut msl)
+        if hit != 1i32 { return .None }
+        let plen = meta[0].to_u64()
+        let w = meta[1].to_u64()
+        let h = meta[2].to_u64()
+        let rlen = meta[3].to_u64()
+        let path = std.text.from_utf8_slice(pbuf.view_of()[0u64..plen]) ?? ""
+        if path.is_empty() { return .None }
+        if rlen == 0u64 || w == 0u64 || h == 0u64 {
+            return .Some(vein.core.AsyncThumbResult { path: move path, thumb: .None })
+        }
+        let raw_vec = std.bytes.Bytes.into_vec(move rbuf)
+        raw_vec.truncate(rlen)
+        .Some(vein.core.AsyncThumbResult {
+            path: move path
+            thumb: .Some(vein.core.DecodedThumb { width: w, height: h, rgba: move raw_vec })
+        })
+    }
+    fn get_xattr(path: str, name: str) -> str {
+        let p = std.bytes.of_str(path)
+        let nm = std.bytes.of_str(name)
+        let buf = std.bytes.Bytes.zeroed(1024u64)
+        let dst: [u8] = buf.slice_mut(0u64, 1024u64)
+        let n = VeinMacSys.get_xattr(p.view_of(), nm.view_of(), mut dst)
+        if n <= 0i64 { return "" }
+        let len = n.to_u64()
+        std.text.from_utf8_slice(buf.view_of()[0u64..len]) ?? ""
+    }
+    fn set_xattr(path: str, name: str, val: str) -> bool {
+        let p = std.bytes.of_str(path)
+        let nm = std.bytes.of_str(name)
+        let v = std.bytes.of_str(val)
+        VeinMacSys.set_xattr(p.view_of(), nm.view_of(), v.view_of()) == 0i32
+    }
+    fn authenticate_biometrics(reason: str) -> bool {
+        let r = std.bytes.of_str(reason)
+        VeinMacSys.authenticate_biometrics(r.view_of()) == 1i32
+    }
+    fn pbkdf2_derive(password: str, salt_hex: str) -> str fails { vein.core.VeinError } {
+        let p = std.bytes.of_str(password)
+        let s = std.bytes.of_str(salt_hex)
+        let buf = std.bytes.Bytes.zeroed(128u64)
+        let dst: [u8] = buf.slice_mut(0u64, 128u64)
+        let n = VeinMacSys.pbkdf2_derive(p.view_of(), s.view_of(), mut dst)
+        if n <= 0i64 {
+            fail vein.core.VeinError.Io { detail: "PBKDF2 key derivation failed" }
+        }
+        let len = n.to_u64()
+        std.text.from_utf8_slice(buf.view_of()[0u64..len]) ?? ""
+    }
+    fn random_hex(byte_count: u64) -> str fails { vein.core.VeinError } {
+        let cap = byte_count * 2u64 + 8u64
+        let buf = std.bytes.Bytes.zeroed(cap)
+        let dst: [u8] = buf.slice_mut(0u64, cap)
+        let n = VeinMacSys.random_hex(byte_count.to_u32(), mut dst)
+        if n <= 0i64 {
+            fail vein.core.VeinError.Io { detail: "CSPRNG failed" }
+        }
+        let len = n.to_u64()
+        std.text.from_utf8_slice(buf.view_of()[0u64..len]) ?? ""
+    }
+    fn vault_encrypt_file(src: str, dst: str, key_hex: str) fails { vein.core.VeinError } {
+        let s = std.bytes.of_str(src)
+        let d = std.bytes.of_str(dst)
+        let k = std.bytes.of_str(key_hex)
+        let rc = VeinMacSys.vault_encrypt_file(s.view_of(), d.view_of(), k.view_of())
+        if rc != 0i32 {
+            fail vein.core.VeinError.Io { detail: "Failed to encrypt file for Vault" }
+        }
+    }
+    fn vault_decrypt_file(src: str, dst: str, key_hex: str) fails { vein.core.VeinError } {
+        let s = std.bytes.of_str(src)
+        let d = std.bytes.of_str(dst)
+        let k = std.bytes.of_str(key_hex)
+        let rc = VeinMacSys.vault_decrypt_file(s.view_of(), d.view_of(), k.view_of())
+        if rc == -2i32 {
+            fail vein.core.VeinError.PermissionDenied { path: "Invalid Vault password or corrupted file" }
+        }
+        if rc != 0i32 {
+            fail vein.core.VeinError.Io { detail: "Failed to decrypt Vault file" }
+        }
+    }
+    fn keychain_set(account: str, secret: str) -> bool {
+        let a = std.bytes.of_str(account)
+        let v = std.bytes.of_str(secret)
+        VeinMacSys.keychain_set(a.view_of(), v.view_of()) == 0i32
+    }
+    fn keychain_get(account: str) -> str {
+        let a = std.bytes.of_str(account)
+        let buf = std.bytes.Bytes.zeroed(256u64)
+        let dst: [u8] = buf.slice_mut(0u64, 256u64)
+        let n = VeinMacSys.keychain_get(a.view_of(), mut dst)
+        if n <= 0i64 { return "" }
+        let len = n.to_u64()
+        std.text.from_utf8_slice(buf.view_of()[0u64..len]) ?? ""
+    }
+    fn poll_middle_click() -> Option<vein.core.RightClickPos> {
+        let xy: Vec<f32> = [0.0, 0.0]
+        let sl: [f32] = xy.items.slice_mut(0u64, 2u64)
+        let hit = VeinMacSys.poll_middle_click(mut sl)
+        if hit == 1i32 {
+            .Some(vein.core.RightClickPos { x: xy[0], y: xy[1] })
+        } else {
+            .None
+        }
+    }
+    fn cursor_pos() -> Option<vein.core.CursorPos> {
+        let xy: Vec<f32> = [0.0, 0.0, 0.0, 0.0]
+        let sl: [f32] = xy.items.slice_mut(0u64, 4u64)
+        let hit = VeinMacSys.cursor_pos(mut sl)
+        if hit == 1i32 {
+            .Some(vein.core.CursorPos { x: xy[0], y: xy[1], screen_x: xy[2], screen_y: xy[3] })
+        } else {
+            .None
+        }
+    }
+    fn window_title_at_screen(sx: f32, sy: f32) -> str {
+        let buf = std.bytes.Bytes.zeroed(256u64)
+        let dst: [u8] = buf.slice_mut(0u64, 256u64)
+        let n = VeinMacSys.window_title_at_screen(sx, sy, mut dst)
+        if n <= 0i64 { return "" }
+        let len = n.to_u64()
+        std.text.from_utf8_slice(buf.view_of()[0u64..len]) ?? ""
+    }
+    fn window_title_at_screen_excluding(sx: f32, sy: f32, exclude_title: str) -> str {
+        let ex = std.bytes.of_str(exclude_title)
+        let buf = std.bytes.Bytes.zeroed(256u64)
+        let dst: [u8] = buf.slice_mut(0u64, 256u64)
+        let n = VeinMacSys.window_title_at_screen_excluding(sx, sy, ex.view_of(), mut dst)
+        if n <= 0i64 { return "" }
+        let len = n.to_u64()
+        std.text.from_utf8_slice(buf.view_of()[0u64..len]) ?? ""
+    }
+    fn is_cursor_outside_key_window() -> bool {
+        VeinMacSys.is_cursor_outside_key_window() != 0i32
+    }
+    fn current_username() -> str {
+        let buf = std.bytes.Bytes.zeroed(128u64)
+        let dst: [u8] = buf.slice_mut(0u64, 128u64)
+        let n = VeinMacSys.current_username(mut dst)
+        if n <= 0i64 { return "user" }
+        let len = n.to_u64()
+        std.text.from_utf8_slice(buf.view_of()[0u64..len]) ?? "user"
+    }
+    fn stat_path(path: str) -> Option<str> {
+        let p = std.bytes.of_str(path)
+        let buf = std.bytes.Bytes.zeroed(1024u64)
+        let dst: [u8] = buf.slice_mut(0u64, 1024u64)
+        let n = VeinMacSys.stat_path(p.view_of(), mut dst)
+        if n <= 0i64 { return .None }
+        let len = n.to_u64()
+        .Some(std.text.from_utf8_slice(buf.view_of()[0u64..len]) ?? "")
+    }
+    fn has_default_app(path: str) -> bool {
+        let p = std.bytes.of_str(path)
+        VeinMacSys.has_default_app(p.view_of()) != 0i32
+    }
+    fn list_installed_apps(file_path: str) -> str {
+        let f = std.bytes.of_str(file_path)
+        let cap = 65536u64
+        for _attempt in 0u64..3u64 {
+            let buf = std.bytes.Bytes.zeroed(cap)
+            let dst: [u8] = buf.slice_mut(0u64, cap)
+            let n = VeinMacSys.list_installed_apps(f.view_of(), mut dst)
+            if n == 0i64 || n == -1i64 { return "" }
+            if n < -1i64 {
+                cap = (-n).to_u64() + 4096u64
+                continue
+            }
+            let len = n.to_u64()
+            return std.text.from_utf8_slice(buf.view_of()[0u64..len]) ?? ""
+        }
+        ""
+    }
+    fn set_system_default_app(path_or_ext: str, app_path: str) fails { vein.core.VeinError } {
+        let p = std.bytes.of_str(path_or_ext)
+        let a = std.bytes.of_str(app_path)
+        let rc = VeinMacSys.set_system_default_app(p.view_of(), a.view_of())
+        if rc != 0i32 {
+            fail vein.core.VeinError.Io { detail: "Failed to set system default app $app_path for $path_or_ext" }
+        }
+    }
+    fn generate_password(length: u64) -> str fails { vein.core.VeinError } {
+        let clamped = if length < 4u64 { 4u64 } else if length > 256u64 { 256u64 } else { length }
+        let cap = clamped + 16u64
+        let buf = std.bytes.Bytes.zeroed(cap)
+        let dst: [u8] = buf.slice_mut(0u64, cap)
+        let n = VeinMacSys.generate_password(clamped.to_u32(), mut dst)
+        if n <= 0i64 {
+            fail vein.core.VeinError.Io { detail: "Failed to generate password" }
+        }
+        let len = n.to_u64()
+        std.text.from_utf8_slice(buf.view_of()[0u64..len]) ?? ""
+    }
+    fn pqc_keygen() -> str fails { vein.core.VeinError } {
+        let buf = std.bytes.Bytes.zeroed(16384u64)
+        let dst: [u8] = buf.slice_mut(0u64, 16384u64)
+        let n = VeinMacSys.pqc_keygen(mut dst)
+        if n <= 0i64 {
+            fail vein.core.VeinError.Io { detail: "ML-KEM-1024 key generation failed" }
+        }
+        let len = n.to_u64()
+        std.text.from_utf8_slice(buf.view_of()[0u64..len]) ?? ""
+    }
+    fn pqc_encap(ek_hex: str) -> str fails { vein.core.VeinError } {
+        let ek = std.bytes.of_str(ek_hex)
+        let buf = std.bytes.Bytes.zeroed(4096u64)
+        let dst: [u8] = buf.slice_mut(0u64, 4096u64)
+        let n = VeinMacSys.pqc_encap(ek.view_of(), mut dst)
+        if n <= 0i64 {
+            fail vein.core.VeinError.Io { detail: "ML-KEM-1024 encapsulation failed" }
+        }
+        let len = n.to_u64()
+        std.text.from_utf8_slice(buf.view_of()[0u64..len]) ?? ""
+    }
+    fn pqc_decap(dk_hex: str, ct_hex: str) -> str fails { vein.core.VeinError } {
+        let dk = std.bytes.of_str(dk_hex)
+        let ct = std.bytes.of_str(ct_hex)
+        let buf = std.bytes.Bytes.zeroed(128u64)
+        let dst: [u8] = buf.slice_mut(0u64, 128u64)
+        let n = VeinMacSys.pqc_decap(dk.view_of(), ct.view_of(), mut dst)
+        if n <= 0i64 {
+            fail vein.core.VeinError.Io { detail: "ML-KEM-1024 decapsulation failed" }
+        }
+        let len = n.to_u64()
+        std.text.from_utf8_slice(buf.view_of()[0u64..len]) ?? ""
+    }
+    fn pbkdf2_sha512_derive(password: str, salt_hex: str) -> str fails { vein.core.VeinError } {
+        let p = std.bytes.of_str(password)
+        let s = std.bytes.of_str(salt_hex)
+        let buf = std.bytes.Bytes.zeroed(256u64)
+        let dst: [u8] = buf.slice_mut(0u64, 256u64)
+        let n = VeinMacSys.pbkdf2_sha512_derive(p.view_of(), s.view_of(), mut dst)
+        if n <= 0i64 {
+            fail vein.core.VeinError.Io { detail: "PBKDF2-SHA512 key derivation failed" }
+        }
+        let len = n.to_u64()
+        std.text.from_utf8_slice(buf.view_of()[0u64..len]) ?? ""
+    }
+    fn vault_encrypt_file_v2(src: str, dst: str, key_hex: str) fails { vein.core.VeinError } {
+        let s = std.bytes.of_str(src)
+        let d = std.bytes.of_str(dst)
+        let k = std.bytes.of_str(key_hex)
+        let rc = VeinMacSys.vault_encrypt_file_v2(s.view_of(), d.view_of(), k.view_of())
+        if rc != 0i32 {
+            fail vein.core.VeinError.Io { detail: "Failed to encrypt file for Vault v2" }
+        }
+    }
+    fn vault_decrypt_file_v2(src: str, dst: str, key_hex: str) fails { vein.core.VeinError } {
+        let s = std.bytes.of_str(src)
+        let d = std.bytes.of_str(dst)
+        let k = std.bytes.of_str(key_hex)
+        let rc = VeinMacSys.vault_decrypt_file_v2(s.view_of(), d.view_of(), k.view_of())
+        if rc == -2i32 {
+            fail vein.core.VeinError.PermissionDenied { path: "Invalid Vault password or corrupted file" }
+        }
+        if rc != 0i32 {
+            fail vein.core.VeinError.Io { detail: "Failed to decrypt Vault v2 file" }
+        }
+    }
+    fn activate_app() {
+        let _ = VeinMacSys.activate_app()
+    }
+    fn set_thumbnail_viewport(ordered_paths_newline: str, max_dim: u64, gen: u64) {
+        let p = std.bytes.of_str(ordered_paths_newline)
+        let clamped = if max_dim > 2048u64 { 2048u64 } else if max_dim < 32u64 { 32u64 } else { max_dim }
+        let _ = VeinMacSys.set_thumbnail_viewport(p.view_of(), clamped.to_u32(), gen)
+    }
+    fn pdf_page_count(path: str) -> u64 {
+        let p = std.bytes.of_str(path)
+        VeinMacSys.pdf_page_count(p.view_of())
+    }
+    fn render_pdf_page(path: str, page_idx: u64, max_dim: u64) -> Option<vein.core.DecodedThumb> {
+        let p = std.bytes.of_str(path)
+        let clamped = if max_dim > 2048u64 { 2048u64 } else if max_dim < 32u64 { 32u64 } else { max_dim }
+        let cap = clamped * clamped * 4u64
+        let buf = std.bytes.Bytes.zeroed(cap)
+        let dst: [u8] = buf.slice_mut(0u64, cap)
+        let wh: Vec<u32> = [0u32, 0u32]
+        let wh_sl: [u32] = wh.items.slice_mut(0u64, 2u64)
+        let n = VeinMacSys.render_pdf_page(p.view_of(), page_idx, clamped.to_u32(), mut dst, mut wh_sl)
+        if n <= 0i64 { return .None }
+        let w = wh[0].to_u64()
+        let h = wh[1].to_u64()
+        if w == 0u64 || h == 0u64 { return .None }
+        let len = n.to_u64()
+        let raw_vec = std.bytes.Bytes.into_vec(move buf)
+        raw_vec.truncate(len)
+        .Some(vein.core.DecodedThumb { width: w, height: h, rgba: move raw_vec })
+    }
+    fn video_info(path: str) -> str {
+        let p = std.bytes.of_str(path)
+        let buf = std.bytes.Bytes.zeroed(512u64)
+        let dst: [u8] = buf.slice_mut(0u64, 512u64)
+        let n = VeinMacSys.video_info(p.view_of(), mut dst)
+        if n <= 0i64 { return "" }
+        let len = n.to_u64()
+        std.text.from_utf8_slice(buf.view_of()[0u64..len]) ?? ""
+    }
+    fn video_decode_frame(path: str, time_ms: u64, max_dim: u64) -> Option<vein.core.DecodedThumb> {
+        let p = std.bytes.of_str(path)
+        let clamped = if max_dim > 2048u64 { 2048u64 } else if max_dim < 32u64 { 32u64 } else { max_dim }
+        let cap = clamped * clamped * 4u64
+        let buf = std.bytes.Bytes.zeroed(cap)
+        let dst: [u8] = buf.slice_mut(0u64, cap)
+        let wh: Vec<u32> = [0u32, 0u32]
+        let wh_sl: [u32] = wh.items.slice_mut(0u64, 2u64)
+        let n = VeinMacSys.video_decode_frame(p.view_of(), time_ms, clamped.to_u32(), mut dst, mut wh_sl)
+        if n <= 0i64 { return .None }
+        let w = wh[0].to_u64()
+        let h = wh[1].to_u64()
+        if w == 0u64 || h == 0u64 { return .None }
+        let len = n.to_u64()
+        let raw_vec = std.bytes.Bytes.into_vec(move buf)
+        raw_vec.truncate(len)
+        .Some(vein.core.DecodedThumb { width: w, height: h, rgba: move raw_vec })
+    }
+    fn video_audio_play(path: str, time_ms: u64) {
+        let p = std.bytes.of_str(path)
+        let _ = VeinMacSys.video_audio_play(p.view_of(), time_ms)
+    }
+    fn video_audio_pause() {
+        let _ = VeinMacSys.video_audio_pause()
+    }
+    fn video_audio_stop() {
+        let _ = VeinMacSys.video_audio_stop()
+    }
+    fn video_audio_time_ms() -> u64 {
+        VeinMacSys.video_audio_time_ms()
+    }
+    fn qlmanage_thumbnail(path: str, max_dim: u64) -> Option<vein.core.DecodedThumb> {
+        let p = std.bytes.of_str(path)
+        let clamped = if max_dim > 2048u64 { 2048u64 } else if max_dim < 32u64 { 32u64 } else { max_dim }
+        let cap = clamped * clamped * 4u64
+        let buf = std.bytes.Bytes.zeroed(cap)
+        let dst: [u8] = buf.slice_mut(0u64, cap)
+        let wh: Vec<u32> = [0u32, 0u32]
+        let wh_sl: [u32] = wh.items.slice_mut(0u64, 2u64)
+        let n = VeinMacSys.qlmanage_thumbnail(p.view_of(), clamped.to_u32(), mut dst, mut wh_sl)
+        if n <= 0i64 { return .None }
+        let w = wh[0].to_u64()
+        let h = wh[1].to_u64()
+        if w == 0u64 || h == 0u64 { return .None }
+        let len = n.to_u64()
+        let raw_vec = std.bytes.Bytes.into_vec(move buf)
+        raw_vec.truncate(len)
+        .Some(vein.core.DecodedThumb { width: w, height: h, rgba: move raw_vec })
+    }
+    fn create_symlink(link_path: str, target_path: str) fails { vein.core.VeinError } {
+        let l = std.bytes.of_str(link_path)
+        let t = std.bytes.of_str(target_path)
+        let rc = VeinMacSys.create_symlink(l.view_of(), t.view_of())
+        if rc != 0i32 {
+            fail vein.core.VeinError.Io { detail: "Failed to create symlink at $link_path -> $target_path" }
+        }
+    }
+}

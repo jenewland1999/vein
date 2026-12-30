@@ -1,0 +1,230 @@
+namespace vein.core
+
+pub fn home_dir() -> str needs { std.sys.Env } {
+    std.sys.Env.var("HOME") ?? "/"
+}
+
+/// Discovers places with Personal (`~`), Encrypted Vaults, Drives & NAS (`/Volumes`), and
+/// generic local `~/Library/CloudStorage/*` mounts visible by default. Excludes AirDrop, iCloud, and Tags.
+pub fn discover_places(cfg: VeinConfig) -> Vec<Place> needs { std.sys.Fs, std.sys.Env, MacBridge } {
+    let places: Vec<Place> = []
+    let home = home_dir()
+
+    places.push(Place {
+        id: "start"
+        label: "Home"
+        path: "vein://start"
+        kind: PlaceKind.Home
+        icon: "sparkles"
+        detail: "Start Dashboard"
+    })
+    places.push(Place {
+        id: "personal"
+        label: leaf_name(home)
+        path: home.clone()
+        kind: PlaceKind.Personal
+        icon: "house.fill"
+        detail: "Personal folder"
+    })
+
+    let std_favs = [
+        ("Developer", "hammer.fill"),
+        ("Desktop", "menubar.dock.rectangle"),
+        ("Documents", "doc.text.fill"),
+        ("Downloads", "arrow.down.circle.fill")
+    ]
+    for pair in std_favs {
+        let p = std.path.join(home, pair.0)
+        let ok = try { std.sys.Fs.exists(p)? } catch { std.sys.IoError { .. } => false }
+        if ok {
+            places.push(Place {
+                id: "fav:${pair.0}"
+                label: pair.0.clone()
+                path: p
+                kind: PlaceKind.Favorite
+                icon: pair.1.clone()
+                detail: ""
+            })
+        }
+    }
+
+    for fav_path in cfg.favorites {
+        let ok = try { std.sys.Fs.exists(fav_path)? } catch { std.sys.IoError { .. } => false }
+        if ok {
+            if !cfg.show_hidden_vaults && is_vault_dir(fav_path) {
+                let hid = try { read_vault_manifest(fav_path)?.hidden } catch { _ => false }
+                if hid { continue }
+            }
+            places.push(Place {
+                id: "pin:$fav_path"
+                label: leaf_name(fav_path)
+                path: fav_path.clone()
+                kind: PlaceKind.Favorite
+                icon: "star.fill"
+                detail: ""
+            })
+        }
+    }
+
+    // Encrypted Vaults (configured vaults + default ~/Vein Vault if present)
+    let seen_vaults: Vec<str> = []
+    for vp in cfg.vault_paths {
+        let nv = std.path.normalize(vp)
+        if is_vault_dir(nv) {
+            seen_vaults.push(nv.clone())
+            let m_opt = try { Option<VaultManifest>.Some(read_vault_manifest(nv)?) } catch { _ => Option<VaultManifest>.None }
+            let is_hidden_vault = match m_opt { .Some(m) => m.hidden, .None => false }
+            if is_hidden_vault && !cfg.show_hidden_vaults { continue }
+            let label = match m_opt { .Some(m) => m.name.clone(), .None => leaf_name(nv) }
+            places.push(Place {
+                id: "vault:$nv"
+                label
+                path: nv
+                kind: PlaceKind.Vault
+                icon: "lock.fill"
+                detail: if is_hidden_vault { "Hidden Vault" } else { "Encrypted Vault" }
+                is_vault: true
+                is_locked: true
+            })
+        }
+    }
+    let def_v = std.path.normalize(default_vault_path())
+    let def_seen = false
+    for s in seen_vaults { if s == def_v { def_seen = true } }
+    if !def_seen && is_vault_dir(def_v) {
+        let m_opt = try { Option<VaultManifest>.Some(read_vault_manifest(def_v)?) } catch { _ => Option<VaultManifest>.None }
+        let is_hidden_vault = match m_opt { .Some(m) => m.hidden, .None => false }
+        if !is_hidden_vault || cfg.show_hidden_vaults {
+            let label = match m_opt { .Some(m) => m.name.clone(), .None => "Vault" }
+            places.push(Place {
+                id: "vault:$def_v"
+                label
+                path: def_v
+                kind: PlaceKind.Vault
+                icon: "lock.fill"
+                detail: if is_hidden_vault { "Hidden Vault" } else { "Encrypted Vault" }
+                is_vault: true
+                is_locked: true
+            })
+        }
+    }
+
+    // Mounted Drives & NAS volumes (/Volumes) — always visible by default!
+    let vols = try { std.sys.Fs.list("/Volumes")? } catch { std.sys.IoError { .. } => [] }
+    for v in vols {
+        if v.name.starts_with(".") { continue }
+        let vp = std.path.join("/Volumes", v.name)
+        let usage = MacBridge.disk_usage(vp)
+        let fb = match usage { .Some(u) => u.free_bytes, .None => 0u64 }
+        let tb = match usage { .Some(u) => u.total_bytes, .None => 0u64 }
+        places.push(Place {
+            id: "vol:${v.name}"
+            label: v.name.clone()
+            path: vp
+            kind: PlaceKind.Volume
+            icon: "externaldrive.fill"
+            detail: if fb > 0u64 { "${format_size(fb)} free" } else { "Volume" }
+            free_bytes: fb
+            total_bytes: tb
+        })
+    }
+    if vols.is_empty() {
+        let usage = MacBridge.disk_usage("/")
+        let fb = match usage { .Some(u) => u.free_bytes, .None => 0u64 }
+        let tb = match usage { .Some(u) => u.total_bytes, .None => 0u64 }
+        places.push(Place {
+            id: "vol:root"
+            label: "Macintosh HD"
+            path: "/"
+            kind: PlaceKind.Volume
+            icon: "internaldrive.fill"
+            detail: if fb > 0u64 { "${format_size(fb)} free" } else { "Root volume" }
+            free_bytes: fb
+            total_bytes: tb
+        })
+    }
+
+    // Generic local CloudStorage mounts (~/Library/CloudStorage/*), excluding iCloud,
+    // OneDrive temp folders, and SharePoint SharedLibraries mounts by default.
+    let cloud_root = std.path.join(home, "Library/CloudStorage")
+    let clouds = try { std.sys.Fs.list(cloud_root)? } catch { std.sys.IoError { .. } => [] }
+    for c in clouds {
+        if c.name.starts_with(".") { continue }
+        if should_hide_cloud_mount(c.name) { continue }
+        let cp = std.path.join(cloud_root, c.name)
+        let label = pretty_cloud_label(c.name)
+        places.push(Place {
+            id: "cloud:${c.name}"
+            label: move label
+            path: cp
+            kind: PlaceKind.Cloud
+            icon: "cloud.fill"
+            detail: "CloudStorage"
+        })
+    }
+
+    places
+}
+
+pub fn should_hide_cloud_mount(raw: str) -> bool {
+    let lower = ascii_lower(raw)
+    if lower.starts_with("icloud") { return true }
+    if lower.contains("onedrivecloudtemp") || lower.contains("cloudtemp") { return true }
+    if lower.contains("sharedlibraries") || lower.contains("shared libraries") { return true }
+    if lower.ends_with("temp") || lower.ends_with("cache") || lower.contains(".tmp") { return true }
+    false
+}
+
+priv fn pretty_cloud_label(raw: str) -> str {
+    if raw.starts_with("OneDrive-") {
+        let rest: view str = raw[9u64..raw.len()]
+        if !rest.is_empty() {
+            return "OneDrive (${rest.clone()})"
+        }
+    }
+    raw.clone()
+}
+
+pub fn breadcrumbs(path: str) -> Vec<Breadcrumb> {
+    let out: Vec<Breadcrumb> = []
+    if path == "vein://start" || path.is_empty() {
+        out.push(Breadcrumb { label: "Home", path: "vein://start" })
+        return out
+    }
+    if parse_archive_uri(path) is .Some(au) {
+        let norm_arch = std.path.normalize(au.archive_path)
+        if parent_dir(norm_arch) is .Some(pdir) {
+            for b in breadcrumbs(pdir) { out.push(b.clone()) }
+        }
+        out.push(Breadcrumb {
+            label: leaf_name(norm_arch)
+            path: make_archive_uri(norm_arch, "")
+        })
+        if !au.inner_dir.is_empty() {
+            let accum = ""
+            for ip in au.inner_dir.split("/") {
+                if ip.is_empty() { continue }
+                accum = if accum.is_empty() { ip.clone() } else { "$accum/$ip" }
+                out.push(Breadcrumb {
+                    label: ip.clone()
+                    path: make_archive_uri(norm_arch, accum)
+                })
+            }
+        }
+        return out
+    }
+    let norm = std.path.normalize(path)
+    if norm == "/" {
+        out.push(Breadcrumb { label: "/", path: "/" })
+        return out
+    }
+    out.push(Breadcrumb { label: "/", path: "/" })
+    let parts = norm.split("/")
+    let acc = ""
+    for part in parts {
+        if part.is_empty() { continue }
+        acc = if acc.is_empty() { "/$part" } else { "$acc/$part" }
+        out.push(Breadcrumb { label: part.clone(), path: acc.clone() })
+    }
+    out
+}

@@ -1,0 +1,311 @@
+namespace vein.core
+
+/// Shared Vein Engine state owned by `veind` (and usable directly in standalone CLI / tests).
+/// Exposes one clean JSON-RPC 2.0 dispatch surface for GUI, CLI, and MCP clients.
+pub struct Engine {
+    config: VeinConfig
+    config_file: str
+    journal: UndoJournal
+    active_gui_path: str = "vein://start"
+    active_gui_selection: Vec<str> = []
+}
+
+pub fn Engine.open() -> Engine needs { std.sys.Fs, std.sys.Env, MacBridge } {
+    let cp = config_path()
+    let cfg = load_config_at(cp)
+    Engine {
+        config: move cfg
+        config_file: move cp
+        journal: UndoJournal.new()
+    }
+}
+
+pub fn Engine.open_with_config(cfg_file: str) -> Engine needs { std.sys.Fs, MacBridge } {
+    let cfg = load_config_at(cfg_file)
+    Engine {
+        config: move cfg
+        config_file: cfg_file.clone()
+        journal: UndoJournal.new()
+    }
+}
+
+@derive(Eq, Show, std.Json)
+pub struct LsParams {
+    path: str
+    show_hidden: Option<bool> = .None
+    include_git: bool = true
+}
+
+@derive(Eq, Show, std.Json)
+pub struct LsResult {
+    path: str
+    entries: Vec<Entry>
+    git: GitSummary
+    breadcrumbs: Vec<Breadcrumb>
+    pinned: bool
+}
+
+@derive(Eq, Show, std.Json)
+pub struct SearchParams {
+    root: str
+    query: SearchQuery
+}
+
+@derive(Eq, Show, std.Json)
+pub struct PathParam {
+    path: str
+}
+
+@derive(Eq, Show, std.Json)
+pub struct MkdirParams {
+    parent: str
+    name: str
+}
+
+@derive(Eq, Show, std.Json)
+pub struct RenameParams {
+    path: str
+    new_name: str
+}
+
+@derive(Eq, Show, std.Json)
+pub struct MoveCopyParams {
+    sources: Vec<str>
+    dest_dir: str
+    policy: CollisionPolicy = CollisionPolicy.Fail
+}
+
+@derive(Eq, Show, std.Json)
+pub struct BulkRenameParams {
+    paths: Vec<str>
+    spec: BulkRenameSpec
+    apply: bool = false
+}
+
+@derive(Eq, Show, std.Json)
+pub struct TrashParams {
+    paths: Vec<str>
+}
+
+@derive(Eq, Show, std.Json)
+pub struct OpenParams {
+    path: str
+    app: Option<str> = .None
+    in_terminal: bool = false
+}
+
+@derive(Eq, Show, std.Json)
+pub struct UiStateSnapshot {
+    path: str
+    selection: Vec<str>
+    can_undo: bool
+    last_undo_label: Option<str>
+}
+
+@derive(Eq, Show, std.Json)
+pub struct UiNavigateParams {
+    path: str
+    selection: Vec<str> = []
+}
+
+@derive(Eq, Show, std.Json)
+pub struct UndoResult {
+    undone: bool
+    label: Option<str>
+}
+
+@derive(Eq, Show, std.Json)
+pub struct OkResult {
+    ok: bool = true
+    detail: str = ""
+}
+
+/// Dispatches a JSON-RPC method + raw JSON params string against `Engine` and returns a raw JSON
+/// result payload (or fails with `VeinError`). Used identically by `veind`, `vein` CLI, and `vein mcp`.
+pub fn dispatch_rpc(
+    mut eng: Engine,
+    method: str,
+    params_json: str,
+    now_ns: i64
+) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, MacBridge } fails { VeinError } {
+    if method == "vein.ping" {
+        return std.json.encode(OkResult { ok: true, detail: "veind 0.1.0" })
+    }
+    if method == "vein.places" {
+        let places = discover_places(eng.config)
+        return std.json.encode(places)
+    }
+    if method == "vein.start" {
+        let dash = build_start_dashboard(eng.config, now_ns)
+        return std.json.encode(dash)
+    }
+    if method == "vein.config.get" {
+        return std.json.encode(eng.config)
+    }
+    if method == "vein.ls" {
+        let p = try {
+            std.json.decode<LsParams>(params_json)?
+        } catch {
+            std.json.Bad { .. } => fail VeinError.InvalidInput { detail: "Invalid vein.ls params" }
+        }
+        let prefs = effective_view(eng.config, p.path)
+        if p.show_hidden is .Some(sh) { prefs.show_hidden = sh }
+        let entries = list_dir_fast(p.path, prefs, [])?
+        let git_res = if p.include_git {
+            inspect_git(p.path)
+        } else {
+            GitInspectResult { summary: GitSummary {}, file_states: [] }
+        }
+        annotate_entries_with_git(mut entries, git_res)
+        let res = LsResult {
+            path: std.path.normalize(p.path)
+            entries: move entries
+            git: git_res.summary
+            breadcrumbs: breadcrumbs(p.path)
+            pinned: is_folder_pinned(eng.config, p.path)
+        }
+        return std.json.encode(res)
+    }
+    if method == "vein.search" {
+        let p = try {
+            std.json.decode<SearchParams>(params_json)?
+        } catch {
+            std.json.Bad { .. } => fail VeinError.InvalidInput { detail: "Invalid vein.search params" }
+        }
+        let hits = search_tree(p.root, p.query, now_ns)?
+        return std.json.encode(hits)
+    }
+    if method == "vein.git" {
+        let p = try {
+            std.json.decode<PathParam>(params_json)?
+        } catch {
+            std.json.Bad { .. } => fail VeinError.InvalidInput { detail: "Invalid vein.git params" }
+        }
+        let info = inspect_git(p.path)
+        return std.json.encode(info)
+    }
+    if method == "vein.preview" {
+        let p = try {
+            std.json.decode<PathParam>(params_json)?
+        } catch {
+            std.json.Bad { .. } => fail VeinError.InvalidInput { detail: "Invalid vein.preview params" }
+        }
+        let norm = std.path.normalize(p.path)
+        let st = try { std.sys.Fs.lstat(norm)? } catch { std.sys.IoError { kind, path: ep } => fail from_io_error(std.sys.IoError { kind, path: ep }) }
+        let is_dir = st.kind == std.sys.FileKind.Dir
+        let name = leaf_name(norm)
+        let ext = if is_dir { "" } else { extract_ext(name) }
+        let entry = Entry {
+            name: move name
+            path: move norm
+            is_dir
+            is_symlink: st.kind == std.sys.FileKind.Symlink
+            hidden: leaf_name(p.path).starts_with(".")
+            size: st.len
+            modified_ns: st.modified.ns
+            ext: move ext
+            category: classify_ext(is_dir, extract_ext(leaf_name(p.path)))
+        }
+        let doc = build_preview(entry)
+        return std.json.encode(doc)
+    }
+    if method == "vein.mkdir" {
+        let p = try {
+            std.json.decode<MkdirParams>(params_json)?
+        } catch {
+            std.json.Bad { .. } => fail VeinError.InvalidInput { detail: "Invalid vein.mkdir params" }
+        }
+        let created = create_folder(p.parent, p.name, mut eng.journal)?
+        return std.json.encode(OkResult { ok: true, detail: created })
+    }
+    if method == "vein.rename" {
+        let p = try {
+            std.json.decode<RenameParams>(params_json)?
+        } catch {
+            std.json.Bad { .. } => fail VeinError.InvalidInput { detail: "Invalid vein.rename params" }
+        }
+        let dst = rename_item(p.path, p.new_name, mut eng.journal)?
+        return std.json.encode(OkResult { ok: true, detail: dst })
+    }
+    if method == "vein.move" {
+        let p = try {
+            std.json.decode<MoveCopyParams>(params_json)?
+        } catch {
+            std.json.Bad { .. } => fail VeinError.InvalidInput { detail: "Invalid vein.move params" }
+        }
+        let moved = move_items(p.sources.view_of(), p.dest_dir, p.policy, mut eng.journal)?
+        return std.json.encode(moved)
+    }
+    if method == "vein.copy" {
+        let p = try {
+            std.json.decode<MoveCopyParams>(params_json)?
+        } catch {
+            std.json.Bad { .. } => fail VeinError.InvalidInput { detail: "Invalid vein.copy params" }
+        }
+        let created = copy_items(p.sources.view_of(), p.dest_dir, p.policy, mut eng.journal)?
+        return std.json.encode(created)
+    }
+    if method == "vein.bulk_rename" {
+        let p = try {
+            std.json.decode<BulkRenameParams>(params_json)?
+        } catch {
+            std.json.Bad { .. } => fail VeinError.InvalidInput { detail: "Invalid vein.bulk_rename params" }
+        }
+        let plan = plan_bulk_rename(p.paths.view_of(), p.spec)
+        if p.apply {
+            let applied = apply_bulk_rename(plan, mut eng.journal)?
+            return std.json.encode(applied)
+        }
+        return std.json.encode(plan)
+    }
+    if method == "vein.trash" {
+        let p = try {
+            std.json.decode<TrashParams>(params_json)?
+        } catch {
+            std.json.Bad { .. } => fail VeinError.InvalidInput { detail: "Invalid vein.trash params" }
+        }
+        let res = trash_items(p.paths.view_of(), mut eng.journal)?
+        return std.json.encode(res)
+    }
+    if method == "vein.undo" {
+        let label = undo_last(mut eng.journal)?
+        return std.json.encode(UndoResult { undone: label.is_some(), label })
+    }
+    if method == "vein.open" {
+        let p = try {
+            std.json.decode<OpenParams>(params_json)?
+        } catch {
+            std.json.Bad { .. } => fail VeinError.InvalidInput { detail: "Invalid vein.open params" }
+        }
+        if p.in_terminal {
+            MacBridge.open_in_terminal(p.path, eng.config.apps.terminal)?
+        } else if p.app is .Some(app_name) {
+            MacBridge.open_with_app(p.path, app_name)?
+        } else if resolve_app_for_path(eng.config, p.path) is .Some(rule_app) {
+            MacBridge.open_with_app(p.path, rule_app)?
+        } else {
+            MacBridge.open_path(p.path)?
+        }
+        return std.json.encode(OkResult { ok: true, detail: p.path })
+    }
+    if method == "vein.ui.state" {
+        return std.json.encode(UiStateSnapshot {
+            path: eng.active_gui_path.clone()
+            selection: eng.active_gui_selection.clone()
+            can_undo: eng.journal.can_undo()
+            last_undo_label: eng.journal.last_label()
+        })
+    }
+    if method == "vein.ui.navigate" {
+        let p = try {
+            std.json.decode<UiNavigateParams>(params_json)?
+        } catch {
+            std.json.Bad { .. } => fail VeinError.InvalidInput { detail: "Invalid vein.ui.navigate params" }
+        }
+        eng.active_gui_path = p.path.clone()
+        eng.active_gui_selection = p.selection.clone()
+        return std.json.encode(OkResult { ok: true, detail: p.path })
+    }
+
+    fail VeinError.Unsupported { detail: "Unknown method: $method" }
+}

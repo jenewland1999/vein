@@ -1,0 +1,256 @@
+namespace vein.cli
+
+priv fn json_esc(s: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(s.len() + 8u64)
+    std.json.push_str_with(mut b, s, std.json.PutStrOptions {})
+    b.to_str() ?? "\"\""
+}
+
+priv fn mcp_tools_json() -> str {
+    let b = std.bytes.Bytes.with_capacity(2048u64)
+    b.push_str(r#"{"tools":["#)
+    b.push_str(r#"{"name":"vein_ls","description":"List directory entries with Vein metadata, sorting, and Git status badges","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"show_hidden":{"type":"boolean"},"include_git":{"type":"boolean"}},"required":["path"]}},"#)
+    b.push_str(r#"{"name":"vein_search","description":"Fast fuzzy search across a directory or subtree with file type, extension, and date filters","inputSchema":{"type":"object","properties":{"root":{"type":"string"},"text":{"type":"string"},"subtree":{"type":"boolean"},"ext":{"type":"string"},"days":{"type":"integer"}},"required":["root"]}},"#)
+    b.push_str(r#"{"name":"vein_git_status","description":"Inspect Git branch, upstream ahead/behind sync counts, and dirty file statuses","inputSchema":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}},"#)
+    b.push_str(r#"{"name":"vein_preview","description":"Read a bounded developer preview of a file (Markdown, code, metadata, or folder summary)","inputSchema":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}},"#)
+    b.push_str(r#"{"name":"vein_places","description":"Discover sidebar Places: Home, Personal folder, mounted Drives/NAS, and local CloudStorage mounts","inputSchema":{"type":"object","properties":{}}},"#)
+    b.push_str(r#"{"name":"vein_start_dashboard","description":"Return Vein Start Screen data: recent files, dirty Git repos, cluttered folders, and places","inputSchema":{"type":"object","properties":{}}},"#)
+    b.push_str(r#"{"name":"vein_mkdir","description":"Create a new folder and record it in Vein's undo journal","inputSchema":{"type":"object","properties":{"parent":{"type":"string"},"name":{"type":"string"}},"required":["parent","name"]}},"#)
+    b.push_str(r#"{"name":"vein_rename","description":"Safely rename a file or folder (refuses silent overwrite) with atomic undo","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"new_name":{"type":"string"}},"required":["path","new_name"]}},"#)
+    b.push_str(r#"{"name":"vein_bulk_rename","description":"Preview or apply deterministic bulk rename (find/replace, prefix/suffix, case, numbering) with single-step undo","inputSchema":{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"}},"find":{"type":"string"},"replace":{"type":"string"},"prefix":{"type":"string"},"suffix":{"type":"string"},"case_mode":{"type":"string"},"apply":{"type":"boolean"}},"required":["paths"]}},"#)
+    b.push_str(r#"{"name":"vein_move","description":"Move files/folders safely (Cut/Paste semantics with collision policy and undo)","inputSchema":{"type":"object","properties":{"sources":{"type":"array","items":{"type":"string"}},"dest_dir":{"type":"string"},"policy":{"type":"string"}},"required":["sources","dest_dir"]}},"#)
+    b.push_str(r#"{"name":"vein_trash","description":"Move files/folders to macOS Trash with undo support","inputSchema":{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"}}},"required":["paths"]}},"#)
+    b.push_str(r#"{"name":"vein_undo","description":"Undo the most recent Vein file operation atomically","inputSchema":{"type":"object","properties":{}}},"#)
+    b.push_str(r#"{"name":"vein_open","description":"Open a file or folder using Vein's default app rules, a specific app, or Ghostty terminal","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"app":{"type":"string"},"in_terminal":{"type":"boolean"}},"required":["path"]}},"#)
+    b.push_str(r#"{"name":"vein_ui_navigate","description":"Navigate or inspect the live Vein GUI state","inputSchema":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}}"#)
+    b.push_str("]}")
+    b.to_str() ?? "{\"tools\":[]}"
+}
+
+priv fn mcp_tool_result(id_raw: str, text: str, is_error: bool) -> str {
+    let esc = json_esc(text)
+    let err_str = if is_error { "true" } else { "false" }
+    "{\"jsonrpc\":\"2.0\",\"id\":$id_raw,\"result\":{\"content\":[{\"type\":\"text\",\"text\":$esc}],\"isError\":$err_str}}"
+}
+
+priv fn extract_json_id(line: str) -> Option<str> {
+    let bytes = std.bytes.of_str(line)
+    let cur = std.json.Cursor.new(bytes.view_of())
+    let id_cur = try { cur.field("id")? } catch { std.json.Bad { .. } => return .None }
+    if (try { Option<u64>.Some(id_cur.as_u64()?) } catch { std.json.Bad { .. } => .None }) is .Some(n) {
+        return .Some("$n")
+    }
+    if (try { Option<str>.Some(id_cur.as_str()?) } catch { std.json.Bad { .. } => .None }) is .Some(s) {
+        return .Some(json_esc(s))
+    }
+    .Some("null")
+}
+
+priv fn cursor_str(cur: std.json.Cursor, key: str, fallback: str) -> str {
+    try { cur.field(key)?.as_str()? } catch { std.json.Bad { .. } => fallback.clone() }
+}
+
+priv fn cursor_bool(cur: std.json.Cursor, key: str, fallback: bool) -> bool {
+    try { cur.field(key)?.as_bool()? } catch { std.json.Bad { .. } => fallback }
+}
+
+priv fn cursor_u64(cur: std.json.Cursor, key: str, fallback: u64) -> u64 {
+    try { cur.field(key)?.as_u64()? } catch { std.json.Bad { .. } => fallback }
+}
+
+priv fn cursor_str_array(cur: std.json.Cursor, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let arr = try { cur.field(key)? } catch { std.json.Bad { .. } => return out }
+    loop {
+        let el_opt = try { arr.next_elem()? } catch { std.json.Bad { .. } => break }
+        let .Some(el) = el_opt else { break }
+        let s = try { el.as_str()? } catch { std.json.Bad { .. } => continue }
+        out.push(s)
+    }
+    out
+}
+
+/// Handles one stdio MCP JSON-RPC 2.0 message line. Returns `Option.None` for notifications.
+pub fn handle_mcp_line(
+    mut eng: vein.core.Engine,
+    line: str,
+    now_ns: i64
+) -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.Process, vein.core.MacBridge } {
+    let trimmed = line.trim()
+    if trimmed.is_empty() { return .None }
+    let bytes = std.bytes.of_str(trimmed)
+    let root = std.json.Cursor.new(bytes.view_of())
+    let method = cursor_str(root, "method", "")
+    let id_opt = extract_json_id(trimmed)
+    let .Some(id_raw) = id_opt else { return .None }
+
+    if method == "initialize" {
+        return .Some("{\"jsonrpc\":\"2.0\",\"id\":$id_raw,\"result\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"vein\",\"version\":\"0.1.0\"}}}")
+    }
+    if method == "ping" {
+        return .Some("{\"jsonrpc\":\"2.0\",\"id\":$id_raw,\"result\":{}}")
+    }
+    if method == "tools/list" {
+        return .Some("{\"jsonrpc\":\"2.0\",\"id\":$id_raw,\"result\":${mcp_tools_json()}}")
+    }
+    if method == "tools/call" {
+        let params = try {
+            root.field("params")?
+        } catch {
+            std.json.Bad { .. } => return .Some(mcp_tool_result(id_raw, "Missing params", true))
+        }
+        let tool_name = cursor_str(params, "name", "")
+        let args = try {
+            params.field("arguments")?
+        } catch {
+            std.json.Bad { .. } => params
+        }
+
+        let rpc_res = try {
+            if tool_name == "vein_ls" {
+                let p = vein.core.LsParams {
+                    path: cursor_str(args, "path", ".")
+                    show_hidden: .Some(cursor_bool(args, "show_hidden", false))
+                    include_git: cursor_bool(args, "include_git", true)
+                }
+                vein.core.dispatch_rpc(mut eng, "vein.ls", std.json.encode(p), now_ns)?
+            } else if tool_name == "vein_search" {
+                let days = cursor_u64(args, "days", 0u64)
+                let df = if days == 1u64 {
+                    vein.core.DateFilter.Today
+                } else if days > 1u64 && days <= 7u64 {
+                    vein.core.DateFilter.Last7Days
+                } else if days > 7u64 {
+                    vein.core.DateFilter.Last30Days
+                } else {
+                    vein.core.DateFilter.Any
+                }
+                let p = vein.core.SearchParams {
+                    root: cursor_str(args, "root", ".")
+                    query: vein.core.SearchQuery {
+                        text: cursor_str(args, "text", "")
+                        scope: if cursor_bool(args, "subtree", true) { vein.core.SearchScope.Subtree } else { vein.core.SearchScope.CurrentFolder }
+                        ext: cursor_str(args, "ext", "")
+                        date_filter: df
+                    }
+                }
+                vein.core.dispatch_rpc(mut eng, "vein.search", std.json.encode(p), now_ns)?
+            } else if tool_name == "vein_git_status" {
+                let p = vein.core.PathParam { path: cursor_str(args, "path", ".") }
+                vein.core.dispatch_rpc(mut eng, "vein.git", std.json.encode(p), now_ns)?
+            } else if tool_name == "vein_preview" {
+                let p = vein.core.PathParam { path: cursor_str(args, "path", "") }
+                vein.core.dispatch_rpc(mut eng, "vein.preview", std.json.encode(p), now_ns)?
+            } else if tool_name == "vein_places" {
+                vein.core.dispatch_rpc(mut eng, "vein.places", "{}", now_ns)?
+            } else if tool_name == "vein_start_dashboard" {
+                vein.core.dispatch_rpc(mut eng, "vein.start", "{}", now_ns)?
+            } else if tool_name == "vein_mkdir" {
+                let p = vein.core.MkdirParams {
+                    parent: cursor_str(args, "parent", ".")
+                    name: cursor_str(args, "name", "")
+                }
+                vein.core.dispatch_rpc(mut eng, "vein.mkdir", std.json.encode(p), now_ns)?
+            } else if tool_name == "vein_rename" {
+                let p = vein.core.RenameParams {
+                    path: cursor_str(args, "path", "")
+                    new_name: cursor_str(args, "new_name", "")
+                }
+                vein.core.dispatch_rpc(mut eng, "vein.rename", std.json.encode(p), now_ns)?
+            } else if tool_name == "vein_bulk_rename" {
+                let cm_str = cursor_str(args, "case_mode", "keep")
+                let cm = if cm_str == "lower" {
+                    vein.core.BulkCaseMode.Lower
+                } else if cm_str == "upper" {
+                    vein.core.BulkCaseMode.Upper
+                } else if cm_str == "kebab" {
+                    vein.core.BulkCaseMode.Kebab
+                } else {
+                    vein.core.BulkCaseMode.Keep
+                }
+                let p = vein.core.BulkRenameParams {
+                    paths: cursor_str_array(args, "paths")
+                    spec: vein.core.BulkRenameSpec {
+                        find: cursor_str(args, "find", "")
+                        replace: cursor_str(args, "replace", "")
+                        prefix: cursor_str(args, "prefix", "")
+                        suffix: cursor_str(args, "suffix", "")
+                        case_mode: cm
+                    }
+                    apply: cursor_bool(args, "apply", false)
+                }
+                vein.core.dispatch_rpc(mut eng, "vein.bulk_rename", std.json.encode(p), now_ns)?
+            } else if tool_name == "vein_move" {
+                let pol_s = cursor_str(args, "policy", "fail")
+                let pol = if pol_s == "keep_both" {
+                    vein.core.CollisionPolicy.KeepBoth
+                } else if pol_s == "replace" {
+                    vein.core.CollisionPolicy.Replace
+                } else if pol_s == "skip" {
+                    vein.core.CollisionPolicy.Skip
+                } else {
+                    vein.core.CollisionPolicy.Fail
+                }
+                let p = vein.core.MoveCopyParams {
+                    sources: cursor_str_array(args, "sources")
+                    dest_dir: cursor_str(args, "dest_dir", "")
+                    policy: pol
+                }
+                vein.core.dispatch_rpc(mut eng, "vein.move", std.json.encode(p), now_ns)?
+            } else if tool_name == "vein_trash" {
+                let p = vein.core.TrashParams { paths: cursor_str_array(args, "paths") }
+                vein.core.dispatch_rpc(mut eng, "vein.trash", std.json.encode(p), now_ns)?
+            } else if tool_name == "vein_undo" {
+                vein.core.dispatch_rpc(mut eng, "vein.undo", "{}", now_ns)?
+            } else if tool_name == "vein_open" {
+                let app_s = cursor_str(args, "app", "")
+                let p = vein.core.OpenParams {
+                    path: cursor_str(args, "path", "")
+                    app: if app_s.is_empty() { .None } else { .Some(app_s) }
+                    in_terminal: cursor_bool(args, "in_terminal", false)
+                }
+                vein.core.dispatch_rpc(mut eng, "vein.open", std.json.encode(p), now_ns)?
+            } else if tool_name == "vein_ui_navigate" {
+                let p = vein.core.UiNavigateParams { path: cursor_str(args, "path", "vein://start") }
+                vein.core.dispatch_rpc(mut eng, "vein.ui.navigate", std.json.encode(p), now_ns)?
+            } else {
+                fail vein.core.VeinError.Unsupported { detail: "Unknown MCP tool: $tool_name" }
+            }
+        } catch {
+            err => return .Some(mcp_tool_result(id_raw, vein.core.error_message(err), true))
+        }
+        return .Some(mcp_tool_result(id_raw, rpc_res, false))
+    }
+
+    .Some("{\"jsonrpc\":\"2.0\",\"id\":$id_raw,\"error\":{\"code\":-32601,\"message\":\"Method not found\"}}")
+}
+
+pub fn run_mcp_stdio(mut eng: vein.core.Engine) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, vein.core.MacBridge } {
+    let buf = std.bytes.Bytes.with_capacity(4096u64)
+    let pending = std.bytes.Bytes.with_capacity(4096u64)
+    loop {
+        buf.clear()
+        let n = try {
+            std.sys.Stdio.read_in(mut buf)?
+        } catch {
+            std.sys.IoError { .. } => break
+        }
+        if n == 0u64 { break }
+        let slice = buf.view_of()
+        for i in 0u64..slice.len() {
+            let b = slice[i]
+            if b == 10u8 {
+                let line = pending.to_str() ?? ""
+                pending.clear()
+                let now_ns = std.sys.Clock.now().to_i64()
+                if handle_mcp_line(mut eng, line, now_ns) is .Some(resp) {
+                    let out = "$resp\n"
+                    let _ = try { std.sys.Stdio.write_out(std.bytes.of_str(out).view_of())? } catch { std.sys.IoError { .. } => return 0u8 }
+                }
+            } else if b != 13u8 {
+                pending.push_byte(b)
+            }
+        }
+    }
+    0u8
+}

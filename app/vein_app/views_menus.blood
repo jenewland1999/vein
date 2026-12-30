@@ -1,0 +1,399 @@
+namespace vein.app
+
+// Menus, tooltips and toasts: cursor-relative tooltip, bottom-right toast, consolidated `⋯` item menu
+// (shared with the right-click menu), tab context menu, and the custom context menu.
+
+pub const MENU_W: f32 = 268.0
+priv const ROW_H: f32 = 26.0
+priv const HDR_H: f32 = 24.0
+priv const SEP_H: f32 = 9.0
+priv const QA_H: f32 = 42.0
+priv const MAX_REC_APPS: u64 = 4
+
+priv fn clamp_f(x: f32, lo: f32, hi: f32) -> f32 {
+    if hi < lo { return lo }
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+priv fn any_menu_or_modal_open(st: AppState) -> bool {
+    st.context_menu.is_some() || st.tab_context_menu.is_some() || st.insp_menu_open || st.modal != ModalKind.None
+}
+
+priv fn menu_card_style(mut v: ui.View<Msg>, p: Palette, bw: f32, reduced: bool) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(p.overlay_bg), border: .Some(p.hairline), border_w: bw, radius: R_MD, overlay: true, blocks_input: true, fade_enter: true, enter_dy: -4.0
+        transition: motion_tr(reduced, M_POPOVER, true), shadow_blur: 22.0, shadow_dy: 8.0, shadow_alpha: if p.is_light { 0.16 } else { 0.46 }, pad: ui.Insets.all(SP_2)
+    })
+}
+
+priv fn menu_anchor_style(mut v: ui.View<Msg>, x: f32, y: f32) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(ui.Color.clear()), overlay: true, blocks_input: true, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } })
+}
+
+priv fn draw_menu_item(mut v: ui.View<Msg>, key: str, label: str, shortcut: str, danger: bool, g: bool, gm: bool, p: Palette, move msg: Msg) {
+    draw_menu_item_ex(mut v, key, label, shortcut, danger, 0.0, g, gm, p, .Some(move msg))
+}
+
+/// Muted, non-interactive row (no hover, no click) for actions that do not apply to the target.
+priv fn draw_menu_item_disabled(mut v: ui.View<Msg>, key: str, label: str, shortcut: str, g: bool, gm: bool, p: Palette) {
+    draw_menu_item_ex(mut v, key, label, shortcut, false, 0.0, g, gm, p, .None)
+}
+
+priv fn draw_menu_item_ex(mut v: ui.View<Msg>, key: str, label: str, shortcut: str, danger: bool, indent: f32, g: bool, gm: bool, p: Palette, move msg: Option<Msg>) {
+    let on = msg.is_some()
+    let pad = ui.Insets { left: SP_4 + indent, top: 0.0, right: SP_4, bottom: 0.0 }
+    let hover: Option<ui.Color> = if !on { .None } else if danger { .Some(p.danger_soft) } else { .Some(p.surface_hover) }
+    let row_st = v.style(ui.Style { hover_bg: hover, radius: R_SM, pad: pad })
+    let lbl_st = v.style(ui.Style { color: .Some(if !on { p.ink_faint } else if danger { p.danger } else { p.ink }), font: ui_font(13.0, 0u8, g) })
+    let sc_st = v.style(ui.Style { color: .Some(if on { p.ink_subtle } else { p.ink_faint }), font: mono_font(11.0, false, gm) })
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: ROW_H }, align: .Center, justify: .SpaceBetween, style: row_st }) { mut v =>
+        if msg is .Some(m) {
+            v.on_click(m.clone())
+            v.describe(ui.SELECTABLE, label)
+        }
+        v.text("${key}_l", label, lbl_st)
+        if !shortcut.is_empty() { v.text("${key}_s", shortcut, sc_st) }
+    }
+}
+
+priv fn draw_quick_btn(mut v: ui.View<Msg>, key: str, sym: str, cap: str, enabled: bool, danger: bool, g: bool, p: Palette, move msg: Msg) {
+    let col = if !enabled { p.ink_faint } else if danger { p.danger } else { p.ink_muted }
+    let hover: Option<ui.Color> = if enabled { .Some(if danger { p.danger_soft } else { p.surface_hover }) } else { .None }
+    let bs = v.style(ui.Style { hover_bg: hover, radius: R_SM })
+    let ts = v.style(ui.Style { color: .Some(col), font: ui_font(10.0, 0u8, g) })
+    v.col(key, ui.Box { w: .Fill, h: .Fixed { pt: QA_H }, gap: SP_2, align: .Center, justify: .Center, style: bs }) { mut v =>
+        if enabled {
+            v.on_click(move msg)
+            v.describe(ui.SELECTABLE, cap)
+        }
+        v.system_symbol("${key}_i", sym, 15.0, 14.5, 1u8, ui.IconTint.Color { color: col })
+        v.text("${key}_t", cap, ts)
+    }
+}
+
+/// Windows 11-style icon strip: Cut, Copy, Paste, Rename, Copy Path and Trash (Shift: Delete).
+priv fn draw_quick_action_bar(mut v: ui.View<Msg>, st: AppState, p: Palette, shift_held: bool, is_multi: bool, k: str) {
+    let g = st.has_geist
+    let can_paste = !st.clipboard_paths.is_empty()
+    v.row("${k}_qa", ui.Box { w: .Fill, h: .Hug, gap: SP_1, align: .Center }) { mut v =>
+        draw_quick_btn(mut v, "${k}_qa_cut", "scissors", "Cut", true, false, g, p, Msg.CutSelected)
+        draw_quick_btn(mut v, "${k}_qa_cp", "doc.on.doc", "Copy", true, false, g, p, Msg.CopySelected)
+        draw_quick_btn(mut v, "${k}_qa_pst", "doc.on.clipboard", "Paste", can_paste, false, g, p, Msg.PasteHere)
+        draw_quick_btn(mut v, "${k}_qa_ren", "pencil", "Rename", true, false, g, p, if is_multi { Msg.OpenBulkRenameModal } else { Msg.OpenRenameModal })
+        draw_quick_btn(mut v, "${k}_qa_path", "link", "Path", !is_multi, false, g, p, Msg.CopySelectedPath)
+        draw_quick_btn(mut v, "${k}_qa_tr", if shift_held { "trash.slash.fill" } else { "trash" }, if shift_held { "Delete" } else { "Trash" }, true, shift_held, g, p, if shift_held { Msg.RequestPermanentDeleteSelected } else { Msg.TrashSelected })
+    }
+    draw_menu_sep(mut v, "${k}_qa_sep", p)
+}
+
+priv fn draw_menu_header(mut v: ui.View<Msg>, key: str, label: str, g: bool, p: Palette) {
+    let st = v.style(ui.Style { color: .Some(p.ink_subtle), font: ui_font(11.0, 1u8, g), pad: ui.Insets { left: SP_4, top: 0.0, right: SP_4, bottom: 0.0 } })
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 24.0 }, align: .Center }) { mut v =>
+        v.text("${key}_t", label, st)
+    }
+}
+
+priv fn draw_menu_sep(mut v: ui.View<Msg>, key: str, p: Palette) {
+    let st = v.style(ui.Style { bg: .Some(p.hairline) })
+    v.col("${key}_w", ui.Box { w: .Fill, h: .Hug, style: v.style(ui.Style { pad: ui.Insets.xy(0.0, SP_2) }) }) { mut v =>
+        v.spacer_styled(key, .Fill, .Fixed { pt: 1.0 }, st)
+    }
+}
+
+/// Cursor-relative tooltip: 600ms open delay (skipped when warm), flips left/up near window edges.
+pub fn draw_hover_tip_chip(st: AppState, p: Palette, bw: f32, mut v: ui.View<Msg>) {
+    if st.hover_tip.is_empty() || !st.toast.is_empty() || any_menu_or_modal_open(st) { return }
+    let headless = st.now_ns == 0i64 || st.hover_tip_since_ns == 0i64
+    let waited = st.now_ns - st.hover_tip_since_ns >= 600000000i64
+    let warm = st.now_ns <= st.tip_warm_until_ns
+    if !(headless || waited || warm) { return }
+    if !headless && st.hover_tip_x <= 1.0 && st.hover_tip_y <= 1.0 { return }
+    let g = st.has_geist
+    let reduced = st.engine.config.view.reduced_motion
+    let est_w = clamp_f(st.hover_tip.len().to_f32() * 6.6 + 20.0, 40.0, 280.0)
+    let est_h: f32 = 28.0
+    let tx = st.hover_tip_x + 14.0
+    let ty = st.hover_tip_y + 14.0
+    let fx = if tx + est_w > st.window_w - 8.0 { st.hover_tip_x - 14.0 - est_w } else { tx }
+    let fy = if ty + est_h > st.window_h - 8.0 { st.hover_tip_y - 14.0 - est_h } else { ty }
+    let x = clamp_f(fx, 8.0, st.window_w - est_w - 8.0)
+    let y = clamp_f(fy, 8.0, st.window_h - est_h - 8.0)
+
+    let wrap = v.style(ui.Style { overlay: true, blocks_input: false, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } })
+    let chip = v.style(ui.Style {
+        bg: .Some(p.overlay_bg), border: .Some(p.hairline), border_w: bw, radius: R_SM, overlay: true, blocks_input: false, fade_enter: true, enter_dy: 2.0
+        transition: motion_tr(reduced, M_POPOVER, true), shadow_blur: 12.0, shadow_dy: 4.0, shadow_alpha: if p.is_light { 0.10 } else { 0.40 }, pad: ui.Insets.xy(8.0, 5.0)
+    })
+    let txt = v.style(ui.Style { color: .Some(p.ink), font: ui_font(11.5, 0u8, g) })
+    v.col("htip_anchor", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .Start, style: wrap }) { mut v =>
+        v.row("htip_card", ui.Box { w: .Hug, h: .Hug, max_w: 280.0, align: .Center, style: chip }) { mut v =>
+            v.text("htip_txt", st.hover_tip, txt)
+        }
+    }
+}
+
+/// Crisp flat bottom-right toast with optional Undo and a dismiss button.
+pub fn draw_floating_toast(st: AppState, p: Palette, bw: f32, mut v: ui.View<Msg>) {
+    if st.toast.is_empty() { return }
+    let g = st.has_geist
+    let reduced = st.engine.config.view.reduced_motion
+    let wrap = v.style(ui.Style { overlay: true, blocks_input: false, pad: ui.Insets { left: 0.0, top: 0.0, right: 18.0, bottom: 36.0 } })
+    let card = v.style(ui.Style {
+        bg: .Some(p.overlay_bg), border: .Some(if st.toast_is_err { p.danger } else { p.hairline }), border_w: bw, radius: R_MD, overlay: true, blocks_input: true
+        fade_enter: true, enter_dy: 8.0, transition: motion_tr(reduced, M_POPOVER, true), shadow_blur: 18.0, shadow_dy: 6.0
+        shadow_alpha: if p.is_light { 0.14 } else { 0.42 }, pad: ui.Insets.xy(SP_5, SP_3)
+    })
+    let txt = v.style(ui.Style { color: .Some(p.ink), font: ui_font(12.5, 1u8, g) })
+    let sym = if st.toast_is_err { "exclamationmark.triangle.fill" } else { "checkmark.circle.fill" }
+    let sym_col = if st.toast_is_err { p.danger } else { p.accent }
+    let x_st = v.style(ui.Style { hover_bg: .Some(p.surface_hover), radius: R_XS, pad: ui.Insets.xy(SP_2, SP_1) })
+    let x_t = v.style(ui.Style { color: .Some(p.ink_subtle), font: ui_font(12.0, 1u8, g) })
+    v.col("toast_anchor", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End, style: wrap }) { mut v =>
+        v.row("toast_card", ui.Box { w: .Hug, h: .Hug, gap: SP_4, align: .Center, style: card }) { mut v =>
+            v.system_symbol("toast_ico", sym, 14.0, 13.5, 2u8, ui.IconTint.Color { color: sym_col })
+            v.text("toast_msg", st.toast, txt)
+            if st.toast_can_undo && st.engine.journal.can_undo() {
+                draw_compact_btn(mut v, "toast_undo", "Undo", true, g, p, Msg.UndoLast)
+            }
+            v.row("toast_x", ui.Box { w: .Hug, h: .Hug, style: x_st }) { mut v =>
+                v.on_click(Msg.DismissToast { gen: st.toast_gen })
+                v.describe(ui.SELECTABLE, "Dismiss")
+                v.text("toast_xt", "✕", x_t)
+            }
+        }
+    }
+}
+
+/// Consolidated `⋯` inspector menu, anchored under the inspector's top-right button.
+pub fn draw_insp_action_menu(st: AppState, p: Palette, bw: f32, mut v: ui.View<Msg>) {
+    if !st.insp_menu_open { return }
+    let reduced = st.engine.config.view.reduced_motion
+    let x = clamp_f(st.window_w - 16.0 - MENU_W, 8.0, st.window_w)
+    let anchor = menu_anchor_style(mut v, x, TITLEBAR_H + 48.0)
+    let card = menu_card_style(mut v, p, bw, reduced)
+    v.col("insp_menu_dismiss", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .Start, style: anchor }) { mut v =>
+        v.on_click(Msg.CloseInspMenu)
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.CloseInspMenu)
+        v.col("insp_menu", ui.Box { w: .Fixed { pt: MENU_W }, h: .Hug, style: card }) { mut v =>
+            if selected_entry(st) is .Some(e) {
+                draw_item_menu_entries(mut v, st, p, e, "im", false, .None, [])
+            } else {
+                draw_menu_item(mut v, "im_ni", "New Item…", "⌘N", false, st.has_geist, st.has_geist_mono, p, Msg.OpenNewItemModal { kind: vein.core.NewItemKind.File })
+                draw_menu_item(mut v, "im_nd", "New Folder…", "", false, st.has_geist, st.has_geist_mono, p, Msg.OpenNewFolderModal)
+            }
+        }
+        consume_modal_card_clicks(mut v)
+    }
+}
+
+pub fn draw_tab_context_menu(st: AppState, p: Palette, bw: f32, mut v: ui.View<Msg>) {
+    let .Some(tab_idx) = st.tab_context_menu else { return }
+    let g = st.has_geist
+    let gm = st.has_geist_mono
+    let reduced = st.engine.config.view.reduced_motion
+    let x = clamp_f(st.tab_context_x, 8.0, st.window_w - MENU_W - 8.0)
+    let y = clamp_f(st.tab_context_y, 8.0, st.window_h - 240.0)
+    let anchor = menu_anchor_style(mut v, x, y)
+    let card = menu_card_style(mut v, p, bw, reduced)
+    v.col("tab_ctx_dismiss", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .Start, style: anchor }) { mut v =>
+        v.on_click(Msg.CloseContextMenu)
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.CloseContextMenu)
+        v.col("tab_ctx_menu", ui.Box { w: .Fixed { pt: MENU_W }, h: .Hug, style: card }) { mut v =>
+            draw_menu_item(mut v, "tc_detach", "Move Tab to New Window", "", false, g, gm, p, Msg.DetachTabToNewWindow { idx: tab_idx })
+            if st.other_window_count > 0u64 {
+                draw_menu_item(mut v, "tc_merge", "Move Tab to Other Window", "", false, g, gm, p, Msg.MergeTabToOtherWindow { idx: tab_idx })
+                draw_menu_item(mut v, "tc_merge_all", "Merge All Windows", "", false, g, gm, p, Msg.MergeAllWindows)
+            }
+            draw_menu_item(mut v, "tc_dup", "Duplicate Tab", "", false, g, gm, p, Msg.DuplicateTab { idx: tab_idx })
+            draw_menu_sep(mut v, "tc_sep", p)
+            draw_menu_item(mut v, "tc_others", "Close Other Tabs", "", false, g, gm, p, Msg.CloseOtherTabs { idx: tab_idx })
+            draw_menu_item(mut v, "tc_right", "Close Tabs to the Right", "", false, g, gm, p, Msg.CloseTabsToRight { idx: tab_idx })
+            draw_menu_item(mut v, "tc_close", "Close Tab", "⌘W", false, g, gm, p, Msg.CloseTab { idx: tab_idx })
+        }
+        consume_modal_card_clicks(mut v)
+    }
+}
+
+/// Single source of truth for the per-item action list (inspector `⋯` and right-click menu).
+/// `dev` is `.Some(open)` for the toggleable right-click Developer submenu, or `.None` to always expand it.
+pub fn draw_item_menu_entries(mut v: ui.View<Msg>, st: AppState, p: Palette, e: vein.core.Entry, k: str, shift_held: bool, dev: Option<bool>, rec: Vec<vein.core.InstalledApp>) {
+    let g = st.has_geist
+    let gm = st.has_geist_mono
+    let apps = st.engine.config.apps
+    let cat = e.category
+    draw_quick_action_bar(mut v, st, p, shift_held, false, k)
+    draw_menu_item(mut v, "${k}_open", "Open", "⏎", false, g, gm, p, Msg.ActivateSelected)
+    if vein.core.is_previewable(e) {
+        draw_menu_item(mut v, "${k}_prev", "Preview", "Space", false, g, gm, p, Msg.OpenUniversalPreview)
+    } else {
+        draw_menu_item_disabled(mut v, "${k}_prev", "Preview", "Space", g, gm, p)
+    }
+    draw_menu_sep(mut v, "${k}_s1", p)
+    draw_menu_header(mut v, "${k}_h_open", "Open With", g, p)
+    if e.is_dir {
+        draw_menu_item(mut v, "${k}_split", "Open in Split View", "⌘\\", false, g, gm, p, Msg.NavigateSplit { path: e.path.clone() })
+        draw_menu_item(mut v, "${k}_term", "Open Folder in ${apps.terminal}", "", false, g, gm, p, Msg.OpenInTerminal)
+        draw_menu_item(mut v, "${k}_ide", "Open in ${apps.editor}", "", false, g, gm, p, Msg.OpenInEditor)
+        draw_menu_item(mut v, "${k}_agt", "Open in ${apps.code_agent}", "", false, g, gm, p, Msg.OpenInCodeAgent)
+    } else {
+        let n_rec = std.num.min(rec.len(), MAX_REC_APPS)
+        for i in 0u64..n_rec {
+            draw_menu_item(mut v, "${k}_rapp_$i", rec[i].name.clone(), "", false, g, gm, p, Msg.OpenWithSpecificApp { path: e.path.clone(), app: rec[i].path.clone() })
+        }
+        if n_rec == 0u64 && editor_fallback(e) { draw_menu_item(mut v, "${k}_ide", "Open in ${apps.editor}", "", false, g, gm, p, Msg.OpenInEditor) }
+        draw_menu_item(mut v, "${k}_owith", "Open With…", "", false, g, gm, p, Msg.OpenWithModal { path: e.path.clone() })
+    }
+    if vein.core.is_archive_path(e.path) {
+        draw_menu_sep(mut v, "${k}_s_arc", p)
+        draw_menu_header(mut v, "${k}_h_arc", "Archive", g, p)
+        draw_menu_item(mut v, "${k}_abrowse", "Browse Archive Contents", "", false, g, gm, p, Msg.BrowseArchive { path: e.path.clone() })
+        draw_menu_item(mut v, "${k}_axmod", "Extract Archive…", "", false, g, gm, p, Msg.OpenExtractArchiveModal { path: e.path.clone() })
+        draw_menu_item(mut v, "${k}_axnew", "Extract to New Folder", "", false, g, gm, p, Msg.QuickExtractArchive { path: e.path.clone(), mode: vein.core.ExtractMode.NewFolderKeep })
+        draw_menu_item(mut v, "${k}_axhere", "Extract Here", "", false, g, gm, p, Msg.QuickExtractArchive { path: e.path.clone(), mode: vein.core.ExtractMode.HereKeep })
+    }
+    if convert_rows(cat) > 0.0 {
+        draw_menu_sep(mut v, "${k}_s3", p)
+        draw_menu_header(mut v, "${k}_h_conv", "Convert", g, p)
+    }
+    if cat == vein.core.FileCategory.Image {
+        draw_menu_item(mut v, "${k}_bg", "Remove Background", "", false, g, gm, p, Msg.RemoveSelectedImageBg)
+        draw_menu_item(mut v, "${k}_cimg", "Copy Image", "", false, g, gm, p, Msg.CopySelectedImage)
+        draw_menu_item(mut v, "${k}_png", "Convert to PNG", "", false, g, gm, p, Msg.ConvertSelectedImage { ext: "png" })
+        draw_menu_item(mut v, "${k}_jpg", "Convert to JPG", "", false, g, gm, p, Msg.ConvertSelectedImage { ext: "jpg" })
+        draw_menu_item(mut v, "${k}_webp", "Convert to WebP", "", false, g, gm, p, Msg.ConvertSelectedImage { ext: "webp" })
+        draw_menu_item(mut v, "${k}_heic", "Convert to HEIC", "", false, g, gm, p, Msg.ConvertSelectedImage { ext: "heic" })
+    } else if cat == vein.core.FileCategory.Video {
+        draw_menu_item(mut v, "${k}_mp4", "Convert to MP4", "", false, g, gm, p, Msg.ConvertSelectedVideo { ext: "mp4" })
+        draw_menu_item(mut v, "${k}_webm", "Convert to WebM", "", false, g, gm, p, Msg.ConvertSelectedVideo { ext: "webm" })
+        draw_menu_item(mut v, "${k}_gif", "Convert to GIF", "", false, g, gm, p, Msg.ConvertSelectedVideo { ext: "gif" })
+        draw_menu_item(mut v, "${k}_720", "Compress to 720p", "", false, g, gm, p, Msg.CompressSelectedVideo { preset: "discord" })
+        draw_menu_item(mut v, "${k}_m4a", "Extract Audio (M4A)", "", false, g, gm, p, Msg.ConvertSelectedAudio { ext: "m4a" })
+    } else if cat == vein.core.FileCategory.Audio {
+        draw_menu_item(mut v, "${k}_play", "Play / Pause", "", false, g, gm, p, Msg.ToggleSelectedAudio)
+        draw_menu_item(mut v, "${k}_tr", "Transcribe Speech", "", false, g, gm, p, Msg.TranscribeSelectedAudio)
+        draw_menu_item(mut v, "${k}_mp3", "Convert to MP3", "", false, g, gm, p, Msg.ConvertSelectedAudio { ext: "mp3" })
+        draw_menu_item(mut v, "${k}_am4a", "Convert to M4A", "", false, g, gm, p, Msg.ConvertSelectedAudio { ext: "m4a" })
+    }
+    draw_menu_sep(mut v, "${k}_s4", p)
+    draw_menu_header(mut v, "${k}_h_org", "Organize", g, p)
+    draw_menu_item(mut v, "${k}_nitem", "New Item…", "⌘N", false, g, gm, p, Msg.OpenNewItemModal { kind: vein.core.NewItemKind.File })
+    if e.is_dir { draw_menu_item(mut v, "${k}_appr", "Folder Appearance…", "", false, g, gm, p, Msg.OpenFolderIconPicker) }
+    if e.name.ends_with(".veinenc") {
+        draw_menu_item(mut v, "${k}_dec", "Decrypt from Vault", "", false, g, gm, p, Msg.DecryptSelectedFromVault)
+    } else {
+        draw_menu_item(mut v, "${k}_enc", "Encrypt into Vault", "", false, g, gm, p, Msg.MoveSelectionToVault)
+    }
+    draw_menu_item(mut v, "${k}_zip", "Compress / Create Archive…", "", false, g, gm, p, Msg.OpenCreateArchiveModal)
+    if !e.is_dir {
+        draw_menu_sep(mut v, "${k}_s_dev", p)
+        if !shift_held && dev.is_some() {
+            draw_menu_item(mut v, "${k}_dev", "Developer", if dev ?? false { "▾" } else { "▸" }, false, g, gm, p, Msg.ToggleContextDevSubmenu)
+        } else {
+            draw_menu_header(mut v, "${k}_h_dev", "Developer", g, p)
+        }
+        if shift_held || (dev ?? true) {
+            draw_menu_item_ex(mut v, "${k}_b64", "Copy as Base64", "", false, SP_5, g, gm, p, .Some(Msg.CopySelectedBase64))
+            draw_menu_item_ex(mut v, "${k}_sha256", "Copy SHA-256", "", false, SP_5, g, gm, p, .Some(Msg.ComputeAndCopyHash { alg: "sha256" }))
+            draw_menu_item_ex(mut v, "${k}_sha512", "Copy SHA-512", "", false, SP_5, g, gm, p, .Some(Msg.ComputeAndCopyHash { alg: "sha512" }))
+        }
+    }
+    if shift_held {
+        draw_menu_sep(mut v, "${k}_s5", p)
+        draw_menu_item(mut v, "${k}_pdel", "Delete Permanently…", "⇧⌘⌫", true, g, gm, p, Msg.RequestPermanentDeleteSelected)
+    }
+}
+
+priv fn editor_fallback(e: vein.core.Entry) -> bool {
+    e.category == vein.core.FileCategory.Code || e.category == vein.core.FileCategory.Markdown || vein.core.is_text_editable_file(e.name, e.ext)
+}
+
+priv fn convert_rows(cat: vein.core.FileCategory) -> f32 {
+    match cat {
+        vein.core.FileCategory.Image => 6.0
+        vein.core.FileCategory.Video => 5.0
+        vein.core.FileCategory.Audio => 4.0
+        _ => 0.0
+    }
+}
+
+/// Mirrors `draw_item_menu_entries` row-for-row so the menu can be clamped inside the window.
+priv fn item_menu_height(e: vein.core.Entry, shift_held: bool, dev_open: bool, n_apps: u64) -> f32 {
+    let arc: f32 = if vein.core.is_archive_path(e.path) { 1.0 } else { 0.0 }
+    let conv: f32 = if convert_rows(e.category) > 0.0 { 1.0 } else { 0.0 }
+    let del: f32 = if shift_held { 1.0 } else { 0.0 }
+    let n_rec = std.num.min(n_apps, MAX_REC_APPS).to_f32()
+    let fallback: f32 = if n_rec == 0.0 && editor_fallback(e) { 1.0 } else { 0.0 }
+    let dev_rows: f32 = if shift_held || dev_open { 4.0 } else { 1.0 }
+    let open_rows: f32 = if e.is_dir { 5.0 } else { n_rec + 1.0 + fallback + dev_rows }
+    let dev_sep: f32 = if e.is_dir { 0.0 } else { 1.0 }
+    let rows = 5.0 + open_rows + 4.0 * arc + convert_rows(e.category) + del
+    QA_H + rows * ROW_H + (2.0 + arc + conv) * HDR_H + (3.0 + arc + conv + del + dev_sep) * SEP_H
+}
+
+priv fn column_item(mut v: ui.View<Msg>, key: str, label: str, on: bool, col: str, g: bool, gm: bool, p: Palette) {
+    draw_menu_item(mut v, key, if on { "✓  $label" } else { "    $label" }, "", false, g, gm, p, Msg.ToggleColumn { col: col.clone() })
+}
+
+priv fn context_menu_height(st: AppState, cm: ContextMenuState) -> f32 {
+    let chrome = SP_2 * 2.0 + 2.0
+    let pdel = if cm.shift_held { ROW_H + SEP_H } else { 0.0 }
+    if cm.for_columns { return chrome + 8.0 * ROW_H }
+    if selected_count(st) > 1u64 { return chrome + QA_H + 4.0 * ROW_H + 2.0 * SEP_H + pdel }
+    if selected_entry(st) is .Some(e) {
+        return chrome + item_menu_height(e, cm.shift_held, cm.dev_submenu_open, cm.recommended_apps.len())
+    }
+    let paste = if st.clipboard_paths.is_empty() { 0.0 } else { ROW_H }
+    chrome + 5.0 * ROW_H + SEP_H + paste
+}
+
+/// Right-click menu at `(cm.x, cm.y)`: column toggles, multi-selection batch actions, single item, or empty area.
+pub fn draw_custom_context_menu(st: AppState, p: Palette, bw: f32, mut v: ui.View<Msg>) {
+    let .Some(cm) = st.context_menu.clone() else { return }
+    let g = st.has_geist
+    let gm = st.has_geist_mono
+    let reduced = st.engine.config.view.reduced_motion
+    let prefs = current_view_prefs(st)
+    let n = selected_count(st)
+    let x = clamp_f(cm.x, 8.0, st.window_w - MENU_W - 8.0)
+    let y = clamp_f(cm.y, 8.0, st.window_h - context_menu_height(st, cm) - 8.0)
+    let anchor = menu_anchor_style(mut v, x, y)
+    let card = menu_card_style(mut v, p, bw, reduced)
+    v.col("ctx_dismiss", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .Start, style: anchor }) { mut v =>
+        v.on_click(Msg.CloseContextMenu)
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.CloseContextMenu)
+        v.col("ctx_menu", ui.Box { w: .Fixed { pt: MENU_W }, h: .Hug, style: card }) { mut v =>
+            if cm.for_columns {
+                column_item(mut v, "cm_c_git", "Git", prefs.col_git, "git", g, gm, p)
+                column_item(mut v, "cm_c_kind", "Kind", prefs.col_kind, "kind", g, gm, p)
+                column_item(mut v, "cm_c_ext", "Extension", prefs.col_ext, "ext", g, gm, p)
+                column_item(mut v, "cm_c_own", "Owner", prefs.col_owner, "owner", g, gm, p)
+                column_item(mut v, "cm_c_perm", "Permissions", prefs.col_permissions, "permissions", g, gm, p)
+                column_item(mut v, "cm_c_sz", "Size", prefs.col_size, "size", g, gm, p)
+                column_item(mut v, "cm_c_cre", "Created", prefs.col_created, "created", g, gm, p)
+                column_item(mut v, "cm_c_mod", "Modified", prefs.col_modified, "modified", g, gm, p)
+            } else if n > 1u64 {
+                draw_quick_action_bar(mut v, st, p, cm.shift_held, true, "cm_b")
+                draw_menu_item(mut v, "cm_b_nfs", "New Folder with Selection…", "", false, g, gm, p, Msg.OpenNewFolderWithSelectionModal)
+                draw_menu_item(mut v, "cm_b_inv", "Invert Selection", "⌘⇧I", false, g, gm, p, Msg.InvertSelection)
+                draw_menu_sep(mut v, "cm_b_s1", p)
+                draw_menu_item(mut v, "cm_b_zip", "Compress / Create Archive…", "", false, g, gm, p, Msg.OpenCreateArchiveModal)
+                draw_menu_item(mut v, "cm_b_enc", "Encrypt into Vault", "", false, g, gm, p, Msg.MoveSelectionToVault)
+                if cm.shift_held {
+                    draw_menu_sep(mut v, "cm_b_s2", p)
+                    draw_menu_item(mut v, "cm_b_pdel", "Delete $n Items Permanently…", "⇧⌘⌫", true, g, gm, p, Msg.RequestPermanentDeleteSelected)
+                }
+            } else if selected_entry(st) is .Some(e) {
+                draw_item_menu_entries(mut v, st, p, e, "cm", cm.shift_held, .Some(cm.dev_submenu_open), cm.recommended_apps.clone())
+            } else {
+                draw_menu_item(mut v, "cm_nitem", "New Item…", "⌘N", false, g, gm, p, Msg.OpenNewItemModal { kind: vein.core.NewItemKind.File })
+                draw_menu_item(mut v, "cm_nf", "New Folder…", "", false, g, gm, p, Msg.OpenNewFolderModal)
+                if !st.clipboard_paths.is_empty() { draw_menu_item(mut v, "cm_pst", "Paste Here", "⌘V", false, g, gm, p, Msg.PasteHere) }
+                draw_menu_sep(mut v, "cm_s_bg", p)
+                draw_menu_item(mut v, "cm_term", "Open Folder in ${st.engine.config.apps.terminal}", "", false, g, gm, p, Msg.OpenInTerminal)
+                draw_menu_item(mut v, "cm_ref", "Refresh", "⌘R", false, g, gm, p, Msg.Refresh)
+                draw_menu_item(mut v, "cm_cols", "Customize Columns…", "", false, g, gm, p, Msg.OpenSettings { tab: SettingsTab.Columns })
+            }
+        }
+        consume_modal_card_clicks(mut v)
+    }
+}

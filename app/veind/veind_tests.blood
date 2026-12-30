@@ -1,0 +1,15 @@
+namespace veind
+
+test "veind rejects invalid token and dispatches authorized JSON-RPC requests" {
+    provide { std.sys.MemFs(), std.sys.Env.Empty, std.sys.SystemProcess, vein.core.MacBridge.Memory } {
+        let eng = vein.core.Engine.open_with_config("/cfg/config.toml")
+        let bad = handle_line(mut eng, "secret123", r#"{"id":1,"token":"wrong","method":"vein.ping","params_raw":"{}"}"#, 0i64)
+        assert bad.0.contains("Unauthorized") && !bad.1
+
+        let ok = handle_line(mut eng, "secret123", r#"{"id":2,"token":"secret123","method":"vein.ping","params_raw":"{}"}"#, 0i64)
+        assert ok.0.contains("veind 0.1.0") && !ok.1
+
+        let stop = handle_line(mut eng, "secret123", r#"{"id":3,"token":"secret123","method":"veind.shutdown","params_raw":"{}"}"#, 0i64)
+        assert stop.1
+    }
+}

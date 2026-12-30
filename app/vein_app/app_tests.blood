@@ -1,0 +1,1391 @@
+namespace vein.app
+
+test "strict global view prefs persist across folders until opt-in pin" {
+    provide { std.sys.Host } { provide { std.sys.MemFs(), vein.core.MacBridge.Memory } {
+        std.sys.Fs.make_dir_all("/work/a")?
+        std.sys.Fs.make_dir_all("/work/b")?
+        std.sys.write_text("/work/a/hello.md", "# Hello")?
+        std.sys.write_text("/work/b/main.blood", "pub fn main() -> u8 { 0u8 }")?
+
+        // Consolidated 2-view mode: legacy Grid normalizes to Gallery while persisting global/pinned prefs
+        let st = init_state(.Some("/work/a"), 1000i64)
+        let cmds = ui.Cmds.new<Msg>()
+        update_state(mut st, Msg.SetViewMode { mode: vein.core.ViewMode.Gallery }, mut cmds)
+        update_state(mut st, Msg.SetDensity { density: vein.core.Density.Touch }, mut cmds)
+        assert current_view_prefs(st).mode == vein.core.ViewMode.Gallery
+        assert current_view_prefs(st).density == vein.core.Density.Touch
+
+        update_state(mut st, Msg.Navigate { path: "/work/b" }, mut cmds)
+        assert current_view_prefs(st).mode == vein.core.ViewMode.Gallery
+        assert current_view_prefs(st).density == vein.core.Density.Touch
+
+        update_state(mut st, Msg.ToggleFolderPin, mut cmds)
+        assert is_current_folder_pinned(st)
+        update_state(mut st, Msg.SetViewMode { mode: vein.core.ViewMode.Details }, mut cmds)
+        assert current_view_prefs(st).mode == vein.core.ViewMode.Details
+
+        update_state(mut st, Msg.Navigate { path: "/work/a" }, mut cmds)
+        assert current_view_prefs(st).mode == vein.core.ViewMode.Gallery
+    } }
+}
+
+test "Smart Auto-Gallery switches media folders to Gallery and keeps code folders in Details" {
+    provide { std.sys.Host } { provide { std.sys.MemFs(), vein.core.MacBridge.Memory } {
+        std.sys.Fs.make_dir_all("/photos")?
+        std.sys.write_text("/photos/shot1.png", "png")?
+        std.sys.write_text("/photos/shot2.jpg", "jpg")?
+        std.sys.write_text("/photos/clip.mkv", "mkv")?
+
+        std.sys.Fs.make_dir_all("/repo")?
+        std.sys.write_text("/repo/main.blood", "pub fn main() {}")?
+        std.sys.write_text("/repo/README.md", "# Repo")?
+
+        let st = init_state(.Some("/photos"), 1000i64)
+        assert effective_display_mode(st) == vein.core.ViewMode.Gallery
+
+        let cmds = ui.Cmds.new<Msg>()
+        update_state(mut st, Msg.Navigate { path: "/repo" }, mut cmds)
+        assert effective_display_mode(st) == vein.core.ViewMode.Details
+    } }
+}
+
+test "Real Ephemera scroll-into-view moves on arrow keys and resets to 0 on short folder navigation" {
+    provide { std.sys.Host, ui.WindowHost } { provide { std.sys.MemFs(), vein.core.MacBridge.Memory } {
+        std.sys.Fs.make_dir_all("/long")?
+        for i in 0u64..45u64 {
+            let tag = if i < 10u64 { "0$i" } else { "$i" }
+            std.sys.write_text("/long/item_$tag.txt", "line $i")?
+        }
+        std.sys.Fs.make_dir_all("/short_users")?
+        std.sys.Fs.make_dir_all("/short_users/Shared")?
+        std.sys.Fs.make_dir_all("/short_users/jenewland1999")?
+
+        let st = init_state(.Some("/long"), 1000i64)
+        let cmds = ui.Cmds.new<Msg>()
+        let w = ui.Scene.open<Msg>(16, 1280.0, 620.0)
+        let sh = ui.Window.headless(.Dark)
+        w.prefer(.Instant)
+        let _ = w.step_host_with(st, mut sh, draw_app)
+
+        // Arrow down 30 items past viewport -> Ephemera scroll MUST increase above 0!
+        for _ in 0u64..30u64 {
+            update_state(mut st, Msg.MoveSelection { delta: 1i64 }, mut cmds)
+        }
+        sync_scene_scroll(mut st, mut w)
+        assert w.eph.scroll_of(id_details_scroll(st)) > 100.0
+
+        // Navigate into a 2-item folder (like /Volumes/Macintosh HD/Users) -> scroll MUST reset to 0.0!
+        let prev_gen = st.nav_gen
+        update_state(mut st, Msg.Navigate { path: "/short_users" }, mut cmds)
+        assert st.nav_gen > prev_gen
+        let _ = w.step_host_with(st, mut sh, draw_app)
+        sync_scene_scroll(mut st, mut w)
+        assert st.entries.len() == 2u64
+        assert w.eph.scroll_of(id_details_scroll(st)) == 0.0
+    } }
+}
+
+test "2D Gallery arrow navigation moves by responsive columns and schedules scroll + inspector reset" {
+    provide { std.sys.Host } { provide { std.sys.MemFs(), vein.core.MacBridge.Memory } {
+        std.sys.Fs.make_dir_all("/grid10")?
+        for i in 0u64..10u64 {
+            std.sys.write_text("/grid10/file_0$i.txt", "item $i")?
+        }
+
+        let st = init_state(.Some("/grid10"), 1000i64)
+        let cmds = ui.Cmds.new<Msg>()
+        // Fresh folder entry leaves selection None so Directory Overview shows immediately!
+        assert active_tab(st).selected_idx == .None
+        assert st.current_dir_overview.is_some()
+
+        update_state(mut st, Msg.SetViewMode { mode: vein.core.ViewMode.Gallery }, mut cmds)
+        assert gallery_cols_for_density(vein.core.Density.Balanced) == 4u64
+        let cols = gallery_cols_for_state(st)
+        assert cols >= 2u64
+        update_state(mut st, Msg.SelectRow { idx: 0u64 }, mut cmds)
+        assert active_tab(st).selected_idx == .Some(0u64)
+
+        let prev_insp = st.insp_gen
+        update_state(mut st, Msg.MoveSelectionGridRow { delta_rows: 1i64 }, mut cmds)
+        assert active_tab(st).selected_idx == .Some(cols)
+        assert st.scroll_ensure_idx == .Some(cols)
+        assert st.scroll_reset_inspector
+        assert st.insp_gen > prev_insp
+
+        update_state(mut st, Msg.MoveSelection { delta: 1i64 }, mut cmds)
+        assert active_tab(st).selected_idx == .Some(cols + 1u64)
+        update_state(mut st, Msg.MoveSelectionGridRow { delta_rows: -1i64 }, mut cmds)
+        assert active_tab(st).selected_idx == .Some(1u64)
+    } }
+}
+
+test "Cut dims source entry, Paste moves it with floating toast + Undo" {
+    provide { std.sys.Host } { provide { std.sys.MemFs(), vein.core.MacBridge.Memory } {
+        std.sys.Fs.make_dir_all("/box/src")?
+        std.sys.Fs.make_dir_all("/box/dst")?
+        std.sys.write_text("/box/src/note.txt", "vein")?
+
+        let st = init_state(.Some("/box/src"), 1000i64)
+        let cmds = ui.Cmds.new<Msg>()
+        assert st.entries.len() == 1u64
+        update_state(mut st, Msg.SelectRow { idx: 0u64 }, mut cmds)
+        update_state(mut st, Msg.CutSelected, mut cmds)
+        assert st.entries[0].is_cut
+        assert !st.toast.is_empty()
+
+        update_state(mut st, Msg.Navigate { path: "/box/dst" }, mut cmds)
+        update_state(mut st, Msg.PasteHere, mut cmds)
+        assert std.sys.Fs.exists("/box/dst/note.txt")?
+        assert !std.sys.Fs.exists("/box/src/note.txt")?
+        assert st.toast_can_undo
+
+        update_state(mut st, Msg.UndoLast, mut cmds)
+        assert std.sys.Fs.exists("/box/src/note.txt")?
+    } }
+}
+
+test "Viewport thumbnail window bounds large screenshot folders without thrashing" {
+    provide { std.sys.Host, ui.WindowHost } { provide { std.sys.MemFs(), vein.core.MacBridge.Memory } {
+        std.sys.Fs.make_dir_all("/shots")?
+        for i in 0u64..140u64 {
+            std.sys.write_text("/shots/screen_$i.png", "png")?
+        }
+        let st = init_state(.Some("/shots"), 1000i64)
+        assert effective_display_mode(st) == vein.core.ViewMode.Gallery
+        let w = ui.Scene.open<Msg>(16, 1280.0, 720.0)
+        let sh = ui.Window.headless(.Dark)
+        w.prefer(.Instant)
+        let _ = w.step_host_with(st, mut sh, draw_app)
+
+        let (start, end) = visible_thumb_window(st, w)
+        assert start == 0u64
+        assert end > 0u64
+        assert end < 60u64
+
+        // Pumping thumbnails in memory bridge marks missing decodes cleanly and never loops infinitely
+        let _ = pump_thumbnails(mut st, w, mut sh)
+        assert st.thumbs.len() <= 256u64
+    } }
+}
+
+test "Streamer Privacy Mode redacts secrets/PII and OneDrive temp mounts are filtered" {
+    assert vein.core.is_sensitive_filename(".env.local")
+    assert vein.core.is_sensitive_filename("id_ed25519")
+    assert !vein.core.is_sensitive_filename("README.md")
+
+    let r1 = vein.core.redact_line_secrets("OPENAI_API_KEY=sk-1234567890abcdefghij")
+    assert r1.contains("REDACTED")
+    assert !r1.contains("sk-1234567890")
+
+    let r2 = vein.core.redact_line_secrets("Contact alice@example.com from 192.168.1.42")
+    assert !r2.contains("alice@example.com")
+    assert !r2.contains("192.168.1.42")
+
+    assert vein.core.should_hide_cloud_mount("OneDriveCloudTemp")
+    assert vein.core.should_hide_cloud_mount("SharedLibraries-Acme")
+    assert !vein.core.should_hide_cloud_mount("OneDrive-Acme")
+}
+
+test "Split View, Sidebar Resize, Custom Right-Click Context Menu, and Columns work cleanly" {
+    provide { std.sys.Host } { provide { std.sys.MemFs(), vein.core.MacBridge.Memory } {
+        std.sys.Fs.make_dir_all("/dual")?
+        std.sys.write_text("/dual/a.txt", "hello")?
+
+        let st = init_state(.Some("/dual"), 1000i64)
+        let cmds = ui.Cmds.new<Msg>()
+
+        // Split View toggles dual pane
+        update_state(mut st, Msg.ToggleSplitView, mut cmds)
+        assert st.split_open
+        assert st.split_entries.len() == 1u64
+
+        // Drag-resize left & right sidebars AND collapse BOTH down to 0!
+        update_state(mut st, Msg.BeginResizeSidebar, mut cmds)
+        update_state(mut st, Msg.ResizeSidebar { dx: 40.0 }, mut cmds)
+        assert st.sidebar_w == 280.0
+        update_state(mut st, Msg.BeginResizeSidebar, mut cmds)
+        update_state(mut st, Msg.ResizeSidebar { dx: -200.0 }, mut cmds)
+        assert !st.show_sidebar
+        update_state(mut st, Msg.BeginResizeSidebar, mut cmds)
+        update_state(mut st, Msg.ResizeSidebar { dx: 180.0 }, mut cmds)
+        assert st.show_sidebar
+
+        update_state(mut st, Msg.BeginResizeInspector, mut cmds)
+        update_state(mut st, Msg.ResizeInspector { dx: -50.0 }, mut cmds)
+        assert st.inspector_w == 370.0
+        update_state(mut st, Msg.BeginResizeInspector, mut cmds)
+        update_state(mut st, Msg.ResizeInspector { dx: 320.0 }, mut cmds)
+        assert !st.show_inspector
+        update_state(mut st, Msg.ToggleInspector, mut cmds)
+        assert st.show_inspector
+
+        // Custom right-click menu opens at cursor and closes cleanly
+        update_state(mut st, Msg.OpenCustomContextMenu { x: 240.0, y: 180.0, target_idx: .Some(0u64), for_columns: false }, mut cmds)
+        assert st.context_menu.is_some()
+        update_state(mut st, Msg.CloseContextMenu, mut cmds)
+        assert st.context_menu.is_none()
+
+        // Column visibility toggle
+        assert !st.engine.config.view.col_ext
+        update_state(mut st, Msg.ToggleColumn { col: "ext" }, mut cmds)
+        assert st.engine.config.view.col_ext
+    } }
+}
+
+test "Headless UI renders T3 themes, Helium inline tabs, Split View, Gallery, Universal Preview, Context Menu, and Settings" {
+    provide { std.sys.Host, ui.WindowHost } { provide { std.sys.MemFs(), vein.core.MacBridge.Memory } {
+        std.sys.Fs.make_dir_all("/ui_test/sub")?
+        std.sys.write_text("/ui_test/README.md", "# Vein\n\n- Fast\n- Polished")?
+        std.sys.write_text("/ui_test/app.blood", "pub fn hello() -> u64 { 42u64 }")?
+        std.sys.write_text("/ui_test/photo.png", "png")?
+
+        let st = init_state(.None, 1000i64)
+        let cmds = ui.Cmds.new<Msg>()
+        let w = ui.Scene.open<Msg>(16, 1380.0, 880.0)
+        let sh = ui.Window.headless(.Dark)
+        w.prefer(.Instant)
+
+        // Start screen
+        assert !(w.step_host_with(st, mut sh, draw_app) is .Idle)
+
+        // Details + Inline Tabs + Split View + Current Directory Overview card
+        update_state(mut st, Msg.Navigate { path: "/ui_test" }, mut cmds)
+        update_state(mut st, Msg.NewTab { path: "/ui_test" }, mut cmds)
+        update_state(mut st, Msg.ToggleSplitView, mut cmds)
+        w.invalidate()
+        assert !(w.step_host_with(st, mut sh, draw_app) is .Idle)
+
+        // Non-Git folder MUST NOT render the Git column!
+        let git_hdr = ui.key("root").child("shell").child("workspace").child("center_pane").child("col_hdr").child("ch_git")
+        assert w.rect_of(git_hdr).is_none()
+
+        // Gallery + Privacy Mode + Custom Right-Click Context Menu
+        update_state(mut st, Msg.SetViewMode { mode: vein.core.ViewMode.Gallery }, mut cmds)
+        update_state(mut st, Msg.TogglePrivacyMode, mut cmds)
+        assert st.engine.config.privacy_mode
+        update_state(mut st, Msg.OpenCustomContextMenu { x: 320.0, y: 200.0, target_idx: .Some(0u64), for_columns: false }, mut cmds)
+        w.invalidate()
+        assert !(w.step_host_with(st, mut sh, draw_app) is .Idle)
+        update_state(mut st, Msg.CloseContextMenu, mut cmds)
+
+        // Universal Preview (`Space`)
+        update_state(mut st, Msg.SelectRow { idx: 0u64 }, mut cmds)
+        update_state(mut st, Msg.OpenUniversalPreview, mut cmds)
+        w.invalidate()
+        assert !(w.step_host_with(st, mut sh, draw_app) is .Idle)
+
+        // Settings modal (Appearance theme swatches + Views + Columns + Privacy)
+        update_state(mut st, Msg.OpenSettings { tab: SettingsTab.Appearance }, mut cmds)
+        w.invalidate()
+        assert !(w.step_host_with(st, mut sh, draw_app) is .Idle)
+        update_state(mut st, Msg.SelectSettingsTab { tab: SettingsTab.Columns }, mut cmds)
+        w.invalidate()
+        assert !(w.step_host_with(st, mut sh, draw_app) is .Idle)
+    } }
+}
+
+test "Real hitboxes: traffic-light clearance, full-target clicks, double-click open, and modal scrim dismiss" {
+    provide { std.sys.Host, ui.WindowHost } { provide { std.sys.MemFs(), vein.core.MacBridge.Memory } {
+        std.sys.Fs.make_dir_all("/clickbox/alpha")?
+        std.sys.Fs.make_dir_all("/clickbox/beta")?
+        std.sys.write_text("/clickbox/alpha/inside.txt", "ok")?
+        std.sys.write_text("/clickbox/zfile.txt", "hello")?
+
+        let st = init_state(.Some("/clickbox"), 1000i64)
+        st.places = [
+            vein.core.Place { id: "start", label: "Start", path: "vein://start", kind: vein.core.PlaceKind.Home, icon: "sparkles" },
+            vein.core.Place { id: "beta", label: "Beta", path: "/clickbox/beta", kind: vein.core.PlaceKind.Favorite, icon: "star" }
+        ]
+        let w = ui.Scene.open<Msg>(16, 1280.0, 800.0)
+        let sh = ui.Window.headless(.Dark)
+        w.prefer(.Instant)
+        let _ = w.step_host_with(st, mut sh, draw_app)
+
+        // 1. Traffic-light clearance: first interactive header button starts at x >= 82pt
+        let sb_btn_id = ui.key("root").child("shell").child("hdr_wrap").child("header").child("hdr_sb")
+        let .Some(sb_btn_rect) = w.rect_of(sb_btn_id) else {
+            assert false
+            return
+        }
+        assert sb_btn_rect.x >= 82.0
+
+        // 2. Full-target Details row click on FAR-RIGHT empty area (not on text label!)
+        let row1_id = id_details_scroll(st).child("row_1")
+        let .Some(row1_rect) = w.rect_of(row1_id) else {
+            assert false
+            return
+        }
+        let far_x = row1_rect.x + row1_rect.w - 10.0
+        let mid_y = row1_rect.y + row1_rect.h * 0.5
+        w.input_with(mut st, ui.Input.Down { x: far_x, y: mid_y }, draw_app, |mut s: AppState, move m: Msg, move c: ui.Cmds<Msg>| -> ui.Cmds<Msg> {
+            update_state(mut s, move m, mut c)
+            move c
+        })
+        w.input_with(mut st, ui.Input.Up { x: far_x, y: mid_y }, draw_app, |mut s: AppState, move m: Msg, move c: ui.Cmds<Msg>| -> ui.Cmds<Msg> {
+            update_state(mut s, move m, mut c)
+            move c
+        })
+        assert active_tab(st).selected_idx == .Some(1u64)
+
+        // 3. Double-click on row_1 (/clickbox/beta) opens that folder!
+        w.input_with(mut st, ui.Input.Down { x: far_x, y: mid_y }, draw_app, |mut s: AppState, move m: Msg, move c: ui.Cmds<Msg>| -> ui.Cmds<Msg> {
+            update_state(mut s, move m, mut c)
+            move c
+        })
+        w.input_with(mut st, ui.Input.Up { x: far_x, y: mid_y }, draw_app, |mut s: AppState, move m: Msg, move c: ui.Cmds<Msg>| -> ui.Cmds<Msg> {
+            update_state(mut s, move m, mut c)
+            move c
+        })
+        assert current_path(st) == "/clickbox/beta"
+
+        // 4. Full-target Sidebar click on FAR-RIGHT empty area of "Start" row navigates!
+        let _ = w.step_host_with(st, mut sh, draw_app)
+        let sb0_id = id_sidebar_scroll().child("pl_0")
+        let .Some(sb0_rect) = w.rect_of(sb0_id) else {
+            assert false
+            return
+        }
+        let sb_far_x = sb0_rect.x + sb0_rect.w - 6.0
+        let sb_mid_y = sb0_rect.y + sb0_rect.h * 0.5
+        w.input_with(mut st, ui.Input.Down { x: sb_far_x, y: sb_mid_y }, draw_app, |mut s: AppState, move m: Msg, move c: ui.Cmds<Msg>| -> ui.Cmds<Msg> {
+            update_state(mut s, move m, mut c)
+            move c
+        })
+        w.input_with(mut st, ui.Input.Up { x: sb_far_x, y: sb_mid_y }, draw_app, |mut s: AppState, move m: Msg, move c: ui.Cmds<Msg>| -> ui.Cmds<Msg> {
+            update_state(mut s, move m, mut c)
+            move c
+        })
+        assert current_path(st) == "vein://start"
+
+        // 5. Modal scrim dismisses Settings on backdrop click, NOT when clicking card interior
+        let cmds = ui.Cmds.new<Msg>()
+        update_state(mut st, Msg.OpenSettings { tab: SettingsTab.Appearance }, mut cmds)
+        w.invalidate()
+        let _ = w.step_host_with(st, mut sh, draw_app)
+        let card_id = ui.key("root").child("modal_scrim").child("modal_center").child("set_card")
+        let .Some(card_rect) = w.rect_of(card_id) else {
+            assert false
+            return
+        }
+        w.input_with(mut st, ui.Input.Down { x: card_rect.x + 8.0, y: card_rect.y + 8.0 }, draw_app, |mut s: AppState, move m: Msg, move c: ui.Cmds<Msg>| -> ui.Cmds<Msg> {
+            update_state(mut s, move m, mut c)
+            move c
+        })
+        w.input_with(mut st, ui.Input.Up { x: card_rect.x + 8.0, y: card_rect.y + 8.0 }, draw_app, |mut s: AppState, move m: Msg, move c: ui.Cmds<Msg>| -> ui.Cmds<Msg> {
+            update_state(mut s, move m, mut c)
+            move c
+        })
+        assert st.modal == ModalKind.Settings { tab: SettingsTab.Appearance }
+
+        w.input_with(mut st, ui.Input.Down { x: 12.0, y: 12.0 }, draw_app, |mut s: AppState, move m: Msg, move c: ui.Cmds<Msg>| -> ui.Cmds<Msg> {
+            update_state(mut s, move m, mut c)
+            move c
+        })
+        w.input_with(mut st, ui.Input.Up { x: 12.0, y: 12.0 }, draw_app, |mut s: AppState, move m: Msg, move c: ui.Cmds<Msg>| -> ui.Cmds<Msg> {
+            update_state(mut s, move m, mut c)
+            move c
+        })
+        assert st.modal == ModalKind.None
+
+        // 6. Universal Preview (`Space`) closes reliably via BOTH Escape key AND clicking outside!
+        update_state(mut st, Msg.Navigate { path: "/clickbox" }, mut cmds)
+        update_state(mut st, Msg.SelectRow { idx: 0u64 }, mut cmds)
+        update_state(mut st, Msg.OpenUniversalPreview, mut cmds)
+        assert st.modal == ModalKind.UniversalPreview
+        w.invalidate()
+        let _ = w.step_host_with(st, mut sh, draw_app)
+
+        // Press Escape -> MUST close UniversalPreview!
+        w.input_with(mut st, ui.Input.Key { key: ui.KeyIn.Escape, mods: ui.Mods {} }, draw_app, |mut s: AppState, move m: Msg, move c: ui.Cmds<Msg>| -> ui.Cmds<Msg> {
+            update_state(mut s, move m, mut c)
+            move c
+        })
+        assert st.modal == ModalKind.None
+
+        // Re-open UniversalPreview and click outside card -> MUST close!
+        update_state(mut st, Msg.OpenUniversalPreview, mut cmds)
+        assert st.modal == ModalKind.UniversalPreview
+        w.invalidate()
+        let _ = w.step_host_with(st, mut sh, draw_app)
+        w.input_with(mut st, ui.Input.Down { x: 10.0, y: 10.0 }, draw_app, |mut s: AppState, move m: Msg, move c: ui.Cmds<Msg>| -> ui.Cmds<Msg> {
+            update_state(mut s, move m, mut c)
+            move c
+        })
+        w.input_with(mut st, ui.Input.Up { x: 10.0, y: 10.0 }, draw_app, |mut s: AppState, move m: Msg, move c: ui.Cmds<Msg>| -> ui.Cmds<Msg> {
+            update_state(mut s, move m, mut c)
+            move c
+        })
+        assert st.modal == ModalKind.None
+    } }
+}
+
+test "Multi-selection, batch New Folder with Selection, New File, per-file preview scroll keys, and display prefs" {
+    provide { std.sys.Host, ui.WindowHost } { provide { std.sys.MemFs(), vein.core.MacBridge.Memory } {
+        std.sys.Fs.make_dir_all("/multi")?
+        std.sys.write_text("/multi/a.md", "# Alpha\n\n```blood\npub fn main() {}\n```")?
+        std.sys.write_text("/multi/b.txt", "beta")?
+        std.sys.write_text("/multi/c.txt", "gamma")?
+        std.sys.write_text("/multi/d.txt", "delta")?
+
+        let st = init_state(.Some("/multi"), 1000i64)
+        let cmds = ui.Cmds.new<Msg>()
+        assert st.entries.len() == 4u64
+
+        // Cmd+Click multi-select & Shift+Click range select
+        update_state(mut st, Msg.SelectRow { idx: 0u64 }, mut cmds)
+        assert selected_count(st) == 1u64
+        let key_a = preview_scroll_key(st)
+        update_state(mut st, Msg.SelectRowWithMods { idx: 2u64, cmd: true, shift: false }, mut cmds)
+        assert selected_count(st) == 2u64
+        assert is_index_selected(st, 0u64) && is_index_selected(st, 2u64)
+
+        // Invert Selection & Select All
+        update_state(mut st, Msg.InvertSelection, mut cmds)
+        assert selected_count(st) == 2u64
+        assert is_index_selected(st, 1u64) && is_index_selected(st, 3u64)
+
+        update_state(mut st, Msg.SelectAll, mut cmds)
+        assert selected_count(st) == 4u64
+
+        // Shift+Click range from 1 to 2
+        update_state(mut st, Msg.SelectRow { idx: 1u64 }, mut cmds)
+        let key_b = preview_scroll_key(st)
+        assert key_a != key_b
+        update_state(mut st, Msg.SelectRowWithMods { idx: 2u64, cmd: false, shift: true }, mut cmds)
+        assert selected_count(st) == 2u64
+        assert is_index_selected(st, 1u64) && is_index_selected(st, 2u64)
+
+        // New Folder with Selection moves the 2 selected files inside!
+        update_state(mut st, Msg.OpenNewFolderWithSelectionModal, mut cmds)
+        update_state(mut st, Msg.SetNewFolderWithSelectionName { name: "grouped" }, mut cmds)
+        update_state(mut st, Msg.SubmitNewFolderWithSelection, mut cmds)
+        assert std.sys.Fs.exists("/multi/grouped/b.txt")?
+        assert std.sys.Fs.exists("/multi/grouped/c.txt")?
+
+        // New File modal creates a new empty file cleanly
+        update_state(mut st, Msg.OpenNewFileModal, mut cmds)
+        update_state(mut st, Msg.SetNewFileName { name: "fresh.md" }, mut cmds)
+        update_state(mut st, Msg.SubmitNewFile, mut cmds)
+        assert std.sys.Fs.exists("/multi/fresh.md")?
+
+        // Gallery thumb size, scrollbar mode, date/size display formats, Created column
+        update_state(mut st, Msg.SetGalleryThumbSize { size: 236u64 }, mut cmds)
+        assert st.engine.config.view.gallery_thumb_size == 236u64
+        update_state(mut st, Msg.SetScrollbarMode { mode: vein.core.ScrollbarMode.Always }, mut cmds)
+        assert st.engine.config.view.scrollbar_mode == vein.core.ScrollbarMode.Always
+        update_state(mut st, Msg.ToggleDateAbsolute, mut cmds)
+        assert st.engine.config.view.date_absolute
+        update_state(mut st, Msg.ToggleSizeExact, mut cmds)
+        assert st.engine.config.view.size_exact
+        assert st.engine.config.view.col_created
+        update_state(mut st, Msg.ToggleColumn { col: "created" }, mut cmds)
+        assert !st.engine.config.view.col_created
+        update_state(mut st, Msg.ToggleColumn { col: "created" }, mut cmds)
+        assert st.engine.config.view.col_created
+
+        // Git Diff & Create Branch modals render cleanly without panic
+        let w = ui.Scene.open<Msg>(16, 1380.0, 880.0)
+        let sh = ui.Window.headless(.Dark)
+        w.prefer(.Instant)
+        st.git_info.summary.is_repo = true
+        st.git_info.summary.branch = "main"
+        st.git_info.summary.root = "/multi"
+        st.modal = ModalKind.GitDiff { staged: false, file_path: .Some("README.md"), diff_text: "@@ -1,1 +1,2 @@\n-old\n+new\n" }
+        assert !(w.step_host_with(st, mut sh, draw_app) is .Idle)
+        update_state(mut st, Msg.OpenCreateBranchModal, mut cmds)
+        assert st.modal == ModalKind.CreateGitBranch { name: "" }
+        w.invalidate()
+        assert !(w.step_host_with(st, mut sh, draw_app) is .Idle)
+    } }
+}
+
+test "E2E Settings Scrollbar Clearance: Midnight theme card clears always-visible scrollbar rail" {
+    provide { std.sys.Host, ui.WindowHost } { provide { std.sys.MemFs(), vein.core.MacBridge.Memory } {
+        let st = init_state(.None, 1000i64)
+        let cmds = ui.Cmds.new<Msg>()
+        let w = ui.Scene.open<Msg>(16, 1380.0, 880.0)
+        let sh = ui.Window.headless(.Dark)
+        w.prefer(.Instant)
+
+        update_state(mut st, Msg.SetScrollbarMode { mode: vein.core.ScrollbarMode.Always }, mut cmds)
+        update_state(mut st, Msg.OpenSettings { tab: SettingsTab.Appearance }, mut cmds)
+        let _ = w.step_host_with(st, mut sh, draw_app)
+        sync_scene_scroll(mut st, mut w)
+        w.invalidate()
+        let _ = w.step_host_with(st, mut sh, draw_app)
+
+        let sc_wrap = ui.key("root").child("modal_scrim").child("modal_center").child("set_card").child("set_right").child("set_sc_wrap")
+        let th_m_id = sc_wrap.child("set_content").child("th_grid").child("th_row_0").child("th_2")
+        let rail_id = sc_wrap.child("sb_set_anchor").child("sb_set_rail")
+        let .Some(th_m_rect) = w.rect_of(th_m_id) else {
+            assert false
+            return
+        }
+        let .Some(rail_rect) = w.rect_of(rail_id) else {
+            assert false
+            return
+        }
+        assert th_m_rect.x + th_m_rect.w < rail_rect.x
+    } }
+}
+
+test "E2E Gallery 1-line name and size clearance across 2..=8 columns" {
+    provide { std.sys.Host, ui.WindowHost } { provide { std.sys.MemFs(), vein.core.MacBridge.Memory } {
+        std.sys.Fs.make_dir_all("/gal_long")?
+        std.sys.write_text("/gal_long/SCR-20250210-jtua-super-long-screenshot-name-for-layout-test.png", "png-data")?
+
+        let st = init_state(.Some("/gal_long"), 1000i64)
+        let cmds = ui.Cmds.new<Msg>()
+        let w = ui.Scene.open<Msg>(16, 1380.0, 880.0)
+        let sh = ui.Window.headless(.Dark)
+        w.prefer(.Instant)
+
+        update_state(mut st, Msg.SetViewMode { mode: vein.core.ViewMode.Gallery }, mut cmds)
+        for cols in 2u8..=8u8 {
+            update_state(mut st, Msg.SetGalleryColumns { cols }, mut cmds)
+            w.invalidate()
+            let _ = w.step_host_with(st, mut sh, draw_app)
+            sync_scene_scroll(mut st, mut w)
+            w.invalidate()
+            let _ = w.step_host_with(st, mut sh, draw_app)
+
+            let card_id = id_gallery_scroll(st).child("grow_0").child("gc_0")
+            let name_box_id = card_id.child("gmeta_0").child("gn_box_0")
+            let .Some(card_rect) = w.rect_of(card_id) else {
+                assert false
+                return
+            }
+            let .Some(name_rect) = w.rect_of(name_box_id) else {
+                assert false
+                return
+            }
+            assert name_rect.h <= 16.5
+
+            if cols <= 6u8 {
+                let sz_box_id = card_id.child("gmeta_0").child("gs_box_0")
+                let .Some(sz_rect) = w.rect_of(sz_box_id) else {
+                    assert false
+                    return
+                }
+                assert sz_rect.y + sz_rect.h <= card_rect.y + card_rect.h
+            }
+        }
+    } }
+}
+
+test "E2E empty-space click and Escape deselection in Details and Gallery" {
+    provide { std.sys.Host, ui.WindowHost } { provide { std.sys.MemFs(), vein.core.MacBridge.Memory } {
+        std.sys.Fs.make_dir_all("/desel")?
+        std.sys.write_text("/desel/file.txt", "hello")?
+
+        let st = init_state(.Some("/desel"), 1000i64)
+        let cmds = ui.Cmds.new<Msg>()
+        let w = ui.Scene.open<Msg>(16, 1380.0, 880.0)
+        let sh = ui.Window.headless(.Dark)
+        w.prefer(.Instant)
+
+        // Details: empty-space click clears selection
+        update_state(mut st, Msg.SelectRow { idx: 0u64 }, mut cmds)
+        assert active_tab(st).selected_idx == .Some(0u64)
+        let _ = w.step_host_with(st, mut sh, draw_app)
+        let det_empty_id = id_details_scroll(st).child("det_empty_click")
+        let .Some(det_empty_rect) = w.rect_of(det_empty_id) else {
+            assert false
+            return
+        }
+        let ex = det_empty_rect.x + det_empty_rect.w * 0.5
+        let ey = det_empty_rect.y + det_empty_rect.h * 0.5
+        w.input_with(mut st, ui.Input.Down { x: ex, y: ey }, draw_app, |mut s: AppState, move m: Msg, move c: ui.Cmds<Msg>| -> ui.Cmds<Msg> {
+            update_state(mut s, move m, mut c)
+            move c
+        })
+        w.input_with(mut st, ui.Input.Up { x: ex, y: ey }, draw_app, |mut s: AppState, move m: Msg, move c: ui.Cmds<Msg>| -> ui.Cmds<Msg> {
+            update_state(mut s, move m, mut c)
+            move c
+        })
+        assert active_tab(st).selected_idx == .None
+
+        // Details: Escape clears selection when no modal is open
+        update_state(mut st, Msg.SelectRow { idx: 0u64 }, mut cmds)
+        assert active_tab(st).selected_idx == .Some(0u64)
+        w.invalidate()
+        let _ = w.step_host_with(st, mut sh, draw_app)
+        w.input_with(mut st, ui.Input.Key { key: ui.KeyIn.Escape, mods: ui.Mods {} }, draw_app, |mut s: AppState, move m: Msg, move c: ui.Cmds<Msg>| -> ui.Cmds<Msg> {
+            update_state(mut s, move m, mut c)
+            move c
+        })
+        assert active_tab(st).selected_idx == .None
+
+        // Gallery: empty-space click clears selection
+        update_state(mut st, Msg.SetViewMode { mode: vein.core.ViewMode.Gallery }, mut cmds)
+        update_state(mut st, Msg.SelectRow { idx: 0u64 }, mut cmds)
+        assert active_tab(st).selected_idx == .Some(0u64)
+        w.invalidate()
+        let _ = w.step_host_with(st, mut sh, draw_app)
+        let gal_empty_id = id_gallery_scroll(st).child("gal_empty_click")
+        let .Some(gal_empty_rect) = w.rect_of(gal_empty_id) else {
+            assert false
+            return
+        }
+        let gx = gal_empty_rect.x + gal_empty_rect.w * 0.5
+        let gy = gal_empty_rect.y + gal_empty_rect.h * 0.5
+        w.input_with(mut st, ui.Input.Down { x: gx, y: gy }, draw_app, |mut s: AppState, move m: Msg, move c: ui.Cmds<Msg>| -> ui.Cmds<Msg> {
+            update_state(mut s, move m, mut c)
+            move c
+        })
+        w.input_with(mut st, ui.Input.Up { x: gx, y: gy }, draw_app, |mut s: AppState, move m: Msg, move c: ui.Cmds<Msg>| -> ui.Cmds<Msg> {
+            update_state(mut s, move m, mut c)
+            move c
+        })
+        assert active_tab(st).selected_idx == .None
+
+        // Gallery: Escape clears selection when no modal is open
+        update_state(mut st, Msg.SelectRow { idx: 0u64 }, mut cmds)
+        assert active_tab(st).selected_idx == .Some(0u64)
+        w.invalidate()
+        let _ = w.step_host_with(st, mut sh, draw_app)
+        w.input_with(mut st, ui.Input.Key { key: ui.KeyIn.Escape, mods: ui.Mods {} }, draw_app, |mut s: AppState, move m: Msg, move c: ui.Cmds<Msg>| -> ui.Cmds<Msg> {
+            update_state(mut s, move m, mut c)
+            move c
+        })
+        assert active_tab(st).selected_idx == .None
+    } }
+}
+
+test "E2E always-visible tabs with trailing plus button and middle-click close" {
+    provide { std.sys.Host, ui.WindowHost } { provide { std.sys.MemFs(), vein.core.MacBridge.Memory } {
+        std.sys.Fs.make_dir_all("/tabs_e2e")?
+        std.sys.write_text("/tabs_e2e/a.txt", "a")?
+
+        let st = init_state(.Some("/tabs_e2e"), 1000i64)
+        let cmds = ui.Cmds.new<Msg>()
+        let w = ui.Scene.open<Msg>(16, 1380.0, 880.0)
+        let sh = ui.Window.headless(.Dark)
+        w.prefer(.Instant)
+
+        // Single-tab window still renders itab_0 and trailing `+` (hdr_newtab) right after it
+        assert st.tabs.len() == 1u64
+        let _ = w.step_host_with(st, mut sh, draw_app)
+        let tabs_base = ui.key("root").child("shell").child("hdr_wrap").child("header").child("inline_tabs")
+        let .Some(t0_rect) = w.rect_of(tabs_base.child("itab_0")) else {
+            assert false
+            return
+        }
+        let .Some(add_rect) = w.rect_of(tabs_base.child("hdr_newtab")) else {
+            assert false
+            return
+        }
+        assert add_rect.x >= t0_rect.x + t0_rect.w
+
+        // Second tab + resolve_middle_click closes tab 1 cleanly
+        update_state(mut st, Msg.NewTab { path: "/tabs_e2e" }, mut cmds)
+        assert st.tabs.len() == 2u64
+        w.invalidate()
+        let _ = w.step_host_with(st, mut sh, draw_app)
+        let .Some(t1_rect) = w.rect_of(tabs_base.child("itab_1")) else {
+            assert false
+            return
+        }
+        let mc_msg = resolve_middle_click(st, w, t1_rect.x + t1_rect.w * 0.5, t1_rect.y + t1_rect.h * 0.5)
+        match mc_msg {
+            .Some(Msg.CloseTab { idx }) => {
+                assert idx == 1u64
+                update_state(mut st, Msg.CloseTab { idx }, mut cmds)
+            }
+            _ => assert false
+        }
+        assert st.tabs.len() == 1u64
+    } }
+}
+
+test "E2E Home calm surface hides view toggles and statusbar while showing sidebar search" {
+    provide { std.sys.Host, ui.WindowHost } { provide { std.sys.MemFs(), vein.core.MacBridge.Memory } {
+        let st = init_state(.None, 1000i64)
+        let w = ui.Scene.open<Msg>(16, 1380.0, 880.0)
+        let sh = ui.Window.headless(.Dark)
+        w.prefer(.Instant)
+        let _ = w.step_host_with(st, mut sh, draw_app)
+
+        assert is_on_start(st)
+        let cp_id = ui.key("root").child("shell").child("workspace").child("center_pane")
+        let view_seg = cp_id.child("ctb_wrap").child("content_toolbar").child("view_seg")
+        assert w.rect_of(view_seg.child("seg_det")).is_none()
+        assert w.rect_of(view_seg.child("seg_gal")).is_none()
+        assert w.rect_of(ui.key("root").child("shell").child("statusbar")).is_none()
+
+        let sb_id = ui.key("root").child("shell").child("workspace").child("sidebar")
+        let srch_id = sb_id.child("sb_search_wrap").child("sb_search")
+        let .Some(sb_rect) = w.rect_of(sb_id) else {
+            assert false
+            return
+        }
+        let .Some(srch_rect) = w.rect_of(srch_id) else {
+            assert false
+            return
+        }
+        assert srch_rect.x >= sb_rect.x
+        assert srch_rect.x + srch_rect.w <= sb_rect.x + sb_rect.w
+    } }
+}
+
+test "E2E content-only Universal Preview and Inspector more menu with SHA-256/512 and zero MD5" {
+    provide { std.sys.Host, ui.WindowHost } { provide { std.sys.MemFs(), vein.core.MacBridge.Memory } {
+        std.sys.Fs.make_dir_all("/prev_e2e")?
+        std.sys.write_text("/prev_e2e/shot.png", "png-bytes")?
+
+        let st = init_state(.Some("/prev_e2e"), 1000i64)
+        let cmds = ui.Cmds.new<Msg>()
+        let w = ui.Scene.open<Msg>(16, 1380.0, 880.0)
+        let sh = ui.Window.headless(.Dark)
+        w.prefer(.Instant)
+
+        update_state(mut st, Msg.SelectRow { idx: 0u64 }, mut cmds)
+        update_state(mut st, Msg.OpenUniversalPreview, mut cmds)
+        let _ = w.step_host_with(st, mut sh, draw_app)
+
+        let uprev_id = ui.key("root").child("modal_scrim").child("modal_center").child("uprev_card")
+        assert w.rect_of(uprev_id).is_some()
+        assert w.rect_of(uprev_id.child("ism_png")).is_none()
+        assert w.rect_of(uprev_id.child("ism_webp")).is_none()
+        assert w.rect_of(uprev_id.child("vsm_mp4")).is_none()
+
+        update_state(mut st, Msg.CloseModal, mut cmds)
+        update_state(mut st, Msg.ToggleInspMenu, mut cmds)
+        w.invalidate()
+        let _ = w.step_host_with(st, mut sh, draw_app)
+
+        let im_base = ui.key("root").child("insp_menu_dismiss").child("insp_menu")
+        assert w.rect_of(im_base.child("im_sha256")).is_some()
+        assert w.rect_of(im_base.child("im_sha512")).is_some()
+        assert w.rect_of(im_base.child("im_md5")).is_none()
+    } }
+}
+
+test "E2E Encrypted Vault lock/unlock lifecycle renders locked pane and reveals contents" {
+    provide { std.sys.Host, ui.WindowHost } { provide { std.sys.MemFs(), vein.core.MacBridge.Memory } {
+        let _ = vein.core.create_vault("/my_vault", "Secrets", "pass1234", 0u64, false)?
+        std.sys.write_text("/my_vault/secret.txt", "classified")?
+
+        let st = init_state(.None, 1000i64)
+        st.engine.config.vault_paths.push("/my_vault")
+        let cmds = ui.Cmds.new<Msg>()
+        let w = ui.Scene.open<Msg>(16, 1380.0, 880.0)
+        let sh = ui.Window.headless(.Dark)
+        w.prefer(.Instant)
+
+        // Navigate while locked -> locked pane renders once modal is dismissed
+        update_state(mut st, Msg.Navigate { path: "/my_vault" }, mut cmds)
+        update_state(mut st, Msg.CloseModal, mut cmds)
+        let _ = w.step_host_with(st, mut sh, draw_app)
+        let locked_id = ui.key("root").child("shell").child("workspace").child("center_pane").child("vault_locked_pane")
+        assert w.rect_of(locked_id).is_some()
+
+        // Unlock via password flow -> locked pane disappears and contents load
+        update_state(mut st, Msg.OpenVaultUnlock { path: "/my_vault" }, mut cmds)
+        update_state(mut st, Msg.SetVaultPassword { text: "pass1234" }, mut cmds)
+        update_state(mut st, Msg.SubmitVaultPassword, mut cmds)
+        w.invalidate()
+        let _ = w.step_host_with(st, mut sh, draw_app)
+        assert is_vault_unlocked(st, "/my_vault")
+        assert w.rect_of(locked_id).is_none()
+        assert !st.entries.is_empty()
+
+        // Lock again -> navigates to Home and re-locking shows locked pane on return
+        update_state(mut st, Msg.LockVault { path: "/my_vault" }, mut cmds)
+        assert !is_vault_unlocked(st, "/my_vault")
+        assert current_path(st) == "vein://start"
+        update_state(mut st, Msg.Navigate { path: "/my_vault" }, mut cmds)
+        update_state(mut st, Msg.CloseModal, mut cmds)
+        w.invalidate()
+        let _ = w.step_host_with(st, mut sh, draw_app)
+        assert w.rect_of(locked_id).is_some()
+    } }
+}
+
+test "E2E T13.1 tab detach vein://start has zero error toast" {
+    provide { std.sys.Host, ui.WindowHost } { provide { std.sys.MemFs(), vein.core.MacBridge.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        let st = init_state(.Some("vein://start"), 1000i64)
+        let cmds = ui.Cmds.new<Msg>()
+        update_state(mut st, Msg.NewTab { path: "/work" }, mut cmds)
+        assert st.tabs.len() == 2u64
+        assert st.tabs[0].path == "vein://start"
+
+        update_state(mut st, Msg.DetachTabToNewWindow { idx: 0u64 }, mut cmds)
+        assert st.tabs.len() == 1u64
+        match st.pending_detach_tab {
+            .Some(dt) => assert dt.path == "vein://start"
+            .None => assert false
+        }
+
+        let new_st = init_state(.Some("vein://start"), 1000i64)
+        assert new_st.toast.is_empty()
+        assert !new_st.toast_is_err
+        assert is_on_start(new_st)
+    } }
+}
+
+test "E2E T13.2 cursor-relative tooltip positioning avoids top-left corner" {
+    provide { std.sys.Host, ui.WindowHost } { provide { std.sys.MemFs(), vein.core.MacBridge.Memory } {
+        let st = init_state(.None, 1000i64)
+        let cmds = ui.Cmds.new<Msg>()
+        let w = ui.Scene.open<Msg>(16, 1380.0, 880.0)
+        let sh = ui.Window.headless(.Dark)
+        w.prefer(.Instant)
+
+        st.cursor_x = 520.0
+        st.cursor_y = 310.0
+        update_state(mut st, Msg.SetHoverTipAt { target: "btn", text: "Test tip", x: 4.0, y: 6.0 }, mut cmds)
+        assert st.hover_tip_x == 520.0
+        assert st.hover_tip_y == 310.0
+        st.hover_tip_since_ns = 0i64
+
+        let _ = w.step_host_with(st, mut sh, draw_app)
+        let tip_id = ui.key("root").child("htip_anchor").child("htip_card")
+        let .Some(tip_rect) = w.rect_of(tip_id) else {
+            assert false
+            return
+        }
+        assert tip_rect.x >= 400.0
+        assert tip_rect.y >= 200.0
+    } }
+}
+
+test "E2E T13.3 folder description TextField sync and no fake AI buttons" {
+    provide { std.sys.Host, ui.WindowHost } { provide { std.sys.MemFs(), vein.core.MacBridge.Memory } {
+        std.sys.Fs.make_dir_all("/desc_dir")?
+        std.sys.write_text("/desc_dir/note.txt", "hi")?
+
+        let st = init_state(.Some("/desc_dir"), 1000i64)
+        let cmds = ui.Cmds.new<Msg>()
+        let w = ui.Scene.open<Msg>(16, 1380.0, 880.0)
+        let sh = ui.Window.headless(.Dark)
+        w.prefer(.Instant)
+
+        // Open FolderDescriptionEdit & verify TextField sync
+        update_state(mut st, Msg.OpenFolderDescEdit, mut cmds)
+        update_state(mut st, Msg.SetFolderDescText { text: "Project assets" }, mut cmds)
+        assert st.folder_desc_field.value == "Project assets"
+
+        let _ = w.step_host_with(st, mut sh, draw_app)
+        let fd_card = ui.key("root").child("modal_scrim").child("modal_center").child("fd_card")
+        assert w.rect_of(fd_card.child("fd_in")).is_some()
+        assert w.rect_of(fd_card.child("fd_gen")).is_none()
+
+        // Close modal and verify Inspector + Inspector menu have zero fake AI buttons
+        update_state(mut st, Msg.CloseModal, mut cmds)
+        w.invalidate()
+        let _ = w.step_host_with(st, mut sh, draw_app)
+        let insp_sc = ui.key("root").child("shell").child("workspace").child("insp_sc_wrap").child("inspector_${st.insp_gen}")
+        assert w.rect_of(insp_sc.child("insp_app_b").child("insp_desc_gen")).is_none()
+
+        update_state(mut st, Msg.SelectRow { idx: 0u64 }, mut cmds)
+        update_state(mut st, Msg.ToggleInspMenu, mut cmds)
+        w.invalidate()
+        let _ = w.step_host_with(st, mut sh, draw_app)
+        let im_base = ui.key("root").child("insp_menu_dismiss").child("insp_menu")
+        assert w.rect_of(im_base.child("im_alt")).is_none()
+    } }
+}
+
+test "E2E T13.4 current folder owner and permission format toggles" {
+    provide { std.sys.Host, ui.WindowHost } { provide { std.sys.MemFs(), vein.core.MacBridge.Memory } {
+        std.sys.Fs.make_dir_all("/perm_dir")?
+        std.sys.write_text("/perm_dir/a.txt", "data")?
+
+        let st = init_state(.Some("/perm_dir"), 1000i64)
+        let cmds = ui.Cmds.new<Msg>()
+        let w = ui.Scene.open<Msg>(16, 1380.0, 880.0)
+        let sh = ui.Window.headless(.Dark)
+        w.prefer(.Instant)
+
+        st.current_dir_entry = .Some(vein.core.Entry {
+            name: "perm_dir"
+            path: "/perm_dir"
+            is_dir: true
+            is_symlink: false
+            hidden: false
+            size: 0u64
+            modified_ns: 1000i64
+            created_ns: 1000i64
+            last_opened_ns: 1000i64
+            owner: "alice"
+            permissions: "drwxr-xr-x"
+            permissions_octal: "0755"
+            folder_color: 0u8
+            folder_icon: ""
+            folder_desc: ""
+            ext: ""
+            category: vein.core.FileCategory.Folder
+            git_state: vein.core.GitFileState.Clean
+            is_cut: false
+        })
+
+        // Empty selection inspects current folder (insp_cf_own / insp_cf_perm)
+        let _ = w.step_host_with(st, mut sh, draw_app)
+        let insp_sc = ui.key("root").child("shell").child("workspace").child("insp_sc_wrap").child("inspector_${st.insp_gen}")
+        let cfd_b = insp_sc.child("insp_cfd_b")
+        assert w.rect_of(cfd_b.child("insp_cf_own")).is_some()
+        assert w.rect_of(cfd_b.child("insp_cf_perm")).is_some()
+
+        // Single selected entry renders insp_kv_own / insp_kv_perm
+        if !st.entries.is_empty() {
+            st.entries[0].owner = "alice"
+            st.entries[0].permissions = "-rw-r--r--"
+            st.entries[0].permissions_octal = "0644"
+        }
+        update_state(mut st, Msg.SelectRow { idx: 0u64 }, mut cmds)
+        w.invalidate()
+        let _ = w.step_host_with(st, mut sh, draw_app)
+        let insp_sc2 = ui.key("root").child("shell").child("workspace").child("insp_sc_wrap").child("inspector_${st.insp_gen}")
+        let det_b = insp_sc2.child("insp_det_b")
+        assert w.rect_of(det_b.child("insp_kv_own")).is_some()
+        assert w.rect_of(det_b.child("insp_kv_perm")).is_some()
+
+        // Toggle PermissionFormat across Human / Symbolic / Octal
+        update_state(mut st, Msg.SetPermissionFormat { fmt: vein.core.PermissionFormat.Human }, mut cmds)
+        assert st.engine.config.view.permission_format == vein.core.PermissionFormat.Human
+        update_state(mut st, Msg.SetPermissionFormat { fmt: vein.core.PermissionFormat.Symbolic }, mut cmds)
+        assert st.engine.config.view.permission_format == vein.core.PermissionFormat.Symbolic
+        update_state(mut st, Msg.SetPermissionFormat { fmt: vein.core.PermissionFormat.Octal }, mut cmds)
+        assert st.engine.config.view.permission_format == vein.core.PermissionFormat.Octal
+    } }
+}
+
+test "E2E T13.5 custom Open With modal and session scope persistence" {
+    provide { std.sys.Host, ui.WindowHost } { provide { std.sys.MemFs(), vein.core.MacBridge.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        std.sys.write_text("/work/notes.xyz", "custom format")?
+
+        let st = init_state(.Some("/work"), 1000i64)
+        let cmds = ui.Cmds.new<Msg>()
+        let w = ui.Scene.open<Msg>(16, 1380.0, 880.0)
+        let sh = ui.Window.headless(.Dark)
+        w.prefer(.Instant)
+
+        update_state(mut st, Msg.OpenWithModal { path: "/work/notes.xyz" }, mut cmds)
+        let _ = w.step_host_with(st, mut sh, draw_app)
+        let ow_card = ui.key("root").child("modal_scrim").child("modal_center").child("ow_card")
+        assert w.rect_of(ow_card).is_some()
+
+        update_state(mut st, Msg.SelectOpenWithApp { app: "/Applications/TextEdit.app" }, mut cmds)
+        update_state(mut st, Msg.SetOpenWithScope { scope: vein.core.OpenWithScope.UntilRestart }, mut cmds)
+        update_state(mut st, Msg.SubmitOpenWith, mut cmds)
+        assert st.session_app_rules.contains("xyz")
+    } }
+}
+
+test "E2E T13.6 archive create, extract modals and virtual archive bar" {
+    provide { std.sys.Host, ui.WindowHost } { provide { std.sys.MemFs(), vein.core.MacBridge.Memory } {
+        std.sys.Fs.make_dir_all("/arc_dir")?
+        std.sys.write_text("/arc_dir/hello.txt", "archive payload")?
+
+        let st = init_state(.Some("/arc_dir"), 1000i64)
+        let cmds = ui.Cmds.new<Msg>()
+        let w = ui.Scene.open<Msg>(16, 1380.0, 880.0)
+        let sh = ui.Window.headless(.Dark)
+        w.prefer(.Instant)
+
+        update_state(mut st, Msg.SelectRow { idx: 0u64 }, mut cmds)
+        update_state(mut st, Msg.OpenCreateArchiveModal, mut cmds)
+        let _ = w.step_host_with(st, mut sh, draw_app)
+        let ca_card = ui.key("root").child("modal_scrim").child("modal_center").child("ca_card")
+        assert w.rect_of(ca_card).is_some()
+
+        update_state(mut st, Msg.CloseModal, mut cmds)
+        update_state(mut st, Msg.OpenExtractArchiveModal { path: "/tmp/demo.zip" }, mut cmds)
+        w.invalidate()
+        let _ = w.step_host_with(st, mut sh, draw_app)
+        let ea_card = ui.key("root").child("modal_scrim").child("modal_center").child("ea_card")
+        assert w.rect_of(ea_card).is_some()
+
+        update_state(mut st, Msg.CloseModal, mut cmds)
+        update_state(mut st, Msg.Navigate { path: "vein://archive//tmp/demo.zip::src" }, mut cmds)
+        w.invalidate()
+        let _ = w.step_host_with(st, mut sh, draw_app)
+        let cp = ui.key("root").child("shell").child("workspace").child("center_pane")
+        assert w.rect_of(cp.child("arc_bar")).is_some()
+    } }
+}
+
+test "E2E T13.7 git status entries and Inspector commit composer" {
+    provide { std.sys.Host, ui.WindowHost } { provide { std.sys.MemFs(), vein.core.MacBridge.Memory } {
+        std.sys.Fs.make_dir_all("/git_e2e")?
+        std.sys.write_text("/git_e2e/main.blood", "fn main() {}")?
+
+        let st = init_state(.Some("/git_e2e"), 1000i64)
+        let w = ui.Scene.open<Msg>(16, 1380.0, 880.0)
+        let sh = ui.Window.headless(.Dark)
+        w.prefer(.Instant)
+
+        st.git_info.summary.is_repo = true
+        st.git_info.summary.branch = "main"
+        st.git_info.summary.root = "/git_e2e"
+        st.git_info.summary.staged_count = 1u64
+        st.git_info.summary.modified_count = 1u64
+        st.git_info.file_states.push(vein.core.GitFileStatus {
+            path: "staged.txt"
+            state: vein.core.GitFileState.Staged
+            staged: true
+        })
+        st.git_info.file_states.push(vein.core.GitFileStatus {
+            path: "dirty.txt"
+            state: vein.core.GitFileState.Modified
+            staged: false
+        })
+
+        let _ = w.step_host_with(st, mut sh, draw_app)
+        let insp_sc = ui.key("root").child("shell").child("workspace").child("insp_sc_wrap").child("inspector_${st.insp_gen}")
+        let git_b = insp_sc.child("insp_git_b")
+        assert w.rect_of(git_b.child("insp_git_msg")).is_some()
+        assert w.rect_of(git_b.child("insp_git_cm").child("insp_git_commit")).is_some()
+    } }
+}
+
+test "E2E T13.8 PQC Vault v2 create modal and settings omit Touch ID toggle" {
+    provide { std.sys.Host, ui.WindowHost } { provide { std.sys.MemFs(), vein.core.MacBridge.Memory } {
+        let st = init_state(.None, 1000i64)
+        let cmds = ui.Cmds.new<Msg>()
+        let w = ui.Scene.open<Msg>(16, 1380.0, 880.0)
+        let sh = ui.Window.headless(.Dark)
+        w.prefer(.Instant)
+
+        update_state(mut st, Msg.OpenVaultCreate, mut cmds)
+        update_state(mut st, Msg.GenerateVaultCreatePassword, mut cmds)
+        match st.modal.clone() {
+            ModalKind.VaultCreate { password, .. } => {
+                assert !password.is_empty()
+                assert vein.core.analyze_password_strength(password).score >= 3u8
+            }
+            _ => assert false
+        }
+
+        let _ = w.step_host_with(st, mut sh, draw_app)
+        let vc_card = ui.key("root").child("modal_scrim").child("modal_center").child("vc_card")
+        assert w.rect_of(vc_card).is_some()
+        assert w.rect_of(vc_card.child("vc_touch")).is_none()
+
+        update_state(mut st, Msg.CloseModal, mut cmds)
+        update_state(mut st, Msg.OpenSettings { tab: SettingsTab.Privacy }, mut cmds)
+        w.invalidate()
+        let _ = w.step_host_with(st, mut sh, draw_app)
+        let set_content = ui.key("root").child("modal_scrim").child("modal_center").child("set_card").child("set_right").child("set_sc_wrap").child("set_content")
+        assert w.rect_of(set_content.child("vt_tid")).is_none()
+    } }
+}
+
+test "E2E T13.9 pointer click selects tab and vertical drag detaches tab" {
+    provide { std.sys.Host, ui.WindowHost } { provide { std.sys.MemFs(), vein.core.MacBridge.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        let st = init_state(.None, 1000i64)
+        let cmds = ui.Cmds.new<Msg>()
+        update_state(mut st, Msg.NewTab { path: "/work" }, mut cmds)
+        assert st.tabs.len() == 2u64
+        assert st.active_tab == 1u64
+
+        let w = ui.Scene.open<Msg>(16, 1380.0, 880.0)
+        let sh = ui.Window.headless(.Dark)
+        w.prefer(.Instant)
+        let _ = w.step_host_with(st, mut sh, draw_app)
+
+        let tab0_id = ui.key("root").child("shell").child("hdr_wrap").child("header").child("inline_tabs").child("itab_0")
+        let tab1_id = ui.key("root").child("shell").child("hdr_wrap").child("header").child("inline_tabs").child("itab_1")
+        let .Some(r0) = w.rect_of(tab0_id) else { assert false; return }
+        let .Some(r1) = w.rect_of(tab1_id) else { assert false; return }
+
+        // 1. Clicking tab 0 switches active_tab to 0
+        let cx0 = r0.x + 24.0
+        let cy0 = r0.y + r0.h * 0.5
+        w.input_with(mut st, ui.Input.Down { x: cx0, y: cy0 }, draw_app, |mut s: AppState, move m: Msg, move c: ui.Cmds<Msg>| -> ui.Cmds<Msg> {
+            update_state(mut s, move m, mut c); c
+        })
+        w.input_with(mut st, ui.Input.Up { x: cx0, y: cy0 }, draw_app, |mut s: AppState, move m: Msg, move c: ui.Cmds<Msg>| -> ui.Cmds<Msg> {
+            update_state(mut s, move m, mut c); c
+        })
+        assert st.active_tab == 0u64
+
+        // 2. Dragging tab 1 vertically down 60pt detaches it into a new window
+        let cx1 = r1.x + 24.0
+        let cy1 = r1.y + r1.h * 0.5
+        w.input_with(mut st, ui.Input.Down { x: cx1, y: cy1 }, draw_app, |mut s: AppState, move m: Msg, move c: ui.Cmds<Msg>| -> ui.Cmds<Msg> {
+            update_state(mut s, move m, mut c); c
+        })
+        w.input_with(mut st, ui.Input.Move { x: cx1, y: cy1 + 60.0 }, draw_app, |mut s: AppState, move m: Msg, move c: ui.Cmds<Msg>| -> ui.Cmds<Msg> {
+            update_state(mut s, move m, mut c); c
+        })
+        w.input_with(mut st, ui.Input.Up { x: cx1, y: cy1 + 60.0 }, draw_app, |mut s: AppState, move m: Msg, move c: ui.Cmds<Msg>| -> ui.Cmds<Msg> {
+            update_state(mut s, move m, mut c); c
+        })
+        assert st.pending_detach_tab.is_some()
+        assert st.tabs.len() == 1u64
+    } }
+}
+
+test "E2E T14.1 right-click context menu is blocked while UniversalPreview or any modal is open" {
+    provide { std.sys.Host, ui.WindowHost } { provide { std.sys.MemFs(), vein.core.MacBridge.Memory } {
+        std.sys.Fs.make_dir_all("/ctx_block")?
+        std.sys.write_text("/ctx_block/notes.txt", "hello")?
+
+        let st = init_state(.Some("/ctx_block"), 1000i64)
+        let cmds = ui.Cmds.new<Msg>()
+        update_state(mut st, Msg.SelectRow { idx: 0u64 }, mut cmds)
+
+        update_state(mut st, Msg.OpenUniversalPreview, mut cmds)
+        assert st.modal.clone() is ModalKind.UniversalPreview
+        update_state(mut st, Msg.OpenCustomContextMenuShift { x: 200.0, y: 200.0, target_idx: .Some(0u64), for_columns: false, shift_held: false }, mut cmds)
+        assert st.context_menu.is_none()
+
+        update_state(mut st, Msg.CloseModal, mut cmds)
+        update_state(mut st, Msg.OpenSettings { tab: SettingsTab.Appearance }, mut cmds)
+        assert st.modal.clone() is ModalKind.Settings { .. }
+        update_state(mut st, Msg.OpenCustomContextMenuShift { x: 200.0, y: 200.0, target_idx: .Some(0u64), for_columns: false, shift_held: false }, mut cmds)
+        assert st.context_menu.is_none()
+    } }
+}
+
+test "E2E T14.2 binary file preview is disabled and Space is a silent no-op" {
+    provide { std.sys.Host, ui.WindowHost } { provide { std.sys.MemFs(), vein.core.MacBridge.Memory } {
+        std.sys.Fs.make_dir_all("/bin_test")?
+        std.sys.write_text("/bin_test/libfoo.dylib", "macho-stub")?
+
+        let st = init_state(.Some("/bin_test"), 1000i64)
+        let cmds = ui.Cmds.new<Msg>()
+        let w = ui.Scene.open<Msg>(16, 1380.0, 880.0)
+        let sh = ui.Window.headless(.Dark)
+        w.prefer(.Instant)
+
+        update_state(mut st, Msg.SelectRow { idx: 0u64 }, mut cmds)
+        update_state(mut st, Msg.OpenUniversalPreview, mut cmds)
+        assert st.modal == ModalKind.None
+        assert st.toast.is_empty()
+
+        update_state(mut st, Msg.OpenCustomContextMenuShift { x: 200.0, y: 200.0, target_idx: .Some(0u64), for_columns: false, shift_held: false }, mut cmds)
+        assert st.context_menu.is_some()
+        let _ = w.step_host_with(st, mut sh, draw_app)
+    } }
+}
+
+test "E2E T14.3 .txt renders as PlainText without syntax highlighting in UniversalPreview" {
+    provide { std.sys.Host, ui.WindowHost } { provide { std.sys.MemFs(), vein.core.MacBridge.Memory } {
+        std.sys.Fs.make_dir_all("/txt_test")?
+        std.sys.write_text("/txt_test/notes.txt", "fn main() { let x = 42 }")?
+
+        let st = init_state(.Some("/txt_test"), 1000i64)
+        let cmds = ui.Cmds.new<Msg>()
+        let w = ui.Scene.open<Msg>(16, 1380.0, 880.0)
+        let sh = ui.Window.headless(.Dark)
+        w.prefer(.Instant)
+
+        update_state(mut st, Msg.SelectRow { idx: 0u64 }, mut cmds)
+        update_state(mut st, Msg.OpenUniversalPreview, mut cmds)
+        assert st.modal == ModalKind.UniversalPreview
+        match st.preview.clone() {
+            .Some(doc) => assert doc.kind == vein.core.PreviewKind.PlainText
+            .None => assert false
+        }
+
+        let _ = w.step_host_with(st, mut sh, draw_app)
+        let uprev_id = ui.key("root").child("modal_scrim").child("modal_center").child("uprev_card")
+        assert w.rect_of(uprev_id).is_some()
+    } }
+}
+
+test "E2E T14.4 right-click menu filters terminals from files, gates Developer behind toggle or Shift, and Shift triggers permanent delete flow" {
+    provide { std.sys.Host, ui.WindowHost } { provide { std.sys.MemFs(), vein.core.MacBridge.Memory } {
+        std.sys.Fs.make_dir_all("/ctx_test")?
+        std.sys.write_text("/ctx_test/app.ts", "export const ok = true")?
+
+        let st = init_state(.Some("/ctx_test"), 1000i64)
+        let cmds = ui.Cmds.new<Msg>()
+        let w = ui.Scene.open<Msg>(16, 1380.0, 880.0)
+        let sh = ui.Window.headless(.Dark)
+        w.prefer(.Instant)
+
+        update_state(mut st, Msg.SelectRow { idx: 0u64 }, mut cmds)
+        update_state(mut st, Msg.OpenCustomContextMenuShift { x: 200.0, y: 200.0, target_idx: .Some(0u64), for_columns: false, shift_held: false }, mut cmds)
+        match st.context_menu.clone() {
+            .Some(cm) => {
+                assert !cm.dev_submenu_open
+                for app in cm.recommended_apps {
+                    assert !app.name.contains("Ghostty")
+                    assert !app.name.contains("Terminal")
+                }
+            }
+            .None => assert false
+        }
+
+        update_state(mut st, Msg.ToggleContextDevSubmenu, mut cmds)
+        match st.context_menu.clone() {
+            .Some(cm) => assert cm.dev_submenu_open
+            .None => assert false
+        }
+
+        update_state(mut st, Msg.OpenCustomContextMenuShift { x: 200.0, y: 200.0, target_idx: .Some(0u64), for_columns: false, shift_held: true }, mut cmds)
+        match st.context_menu.clone() {
+            .Some(cm) => assert cm.shift_held
+            .None => assert false
+        }
+        let _ = w.step_host_with(st, mut sh, draw_app)
+
+        update_state(mut st, Msg.RequestPermanentDeleteSelected, mut cmds)
+        assert st.modal.clone() is ModalKind.ConfirmPermanentDelete { .. }
+        w.invalidate()
+        let _ = w.step_host_with(st, mut sh, draw_app)
+
+        update_state(mut st, Msg.ConfirmPermanentDelete, mut cmds)
+        assert !std.sys.Fs.exists("/ctx_test/app.ts")?
+        assert !std.sys.Fs.exists("/.Trash/app.ts")?
+    } }
+}
+
+test "E2E T14.5 Up button and GoParent step cleanly out of virtual archives" {
+    provide { std.sys.Host, ui.WindowHost } { provide { std.sys.MemFs(), vein.core.MacBridge.Memory } {
+        std.sys.Fs.make_dir_all("/work")?
+        let st = init_state(.Some("/work"), 1000i64)
+        let cmds = ui.Cmds.new<Msg>()
+        let w = ui.Scene.open<Msg>(16, 1380.0, 880.0)
+        let sh = ui.Window.headless(.Dark)
+        w.prefer(.Instant)
+
+        st.tabs[st.active_tab].path = "vein://archive//work/bundle.zip::src/ui"
+        let crumbs = vein.core.breadcrumbs(active_tab(st).path)
+        let saw_work = false
+        let saw_zip = false
+        for b in crumbs {
+            if b.path == "/work" { saw_work = true }
+            if b.label == "bundle.zip" { saw_zip = true }
+        }
+        assert saw_work
+        assert saw_zip
+
+        let _ = w.step_host_with(st, mut sh, draw_app)
+        let nav_up_id = ui.key("root").child("shell").child("hdr_wrap").child("header").child("nav_up")
+        let hdr_set_id = ui.key("root").child("shell").child("workspace").child("sidebar").child("sb_dock").child("hdr_set")
+        assert w.rect_of(nav_up_id).is_some()
+        assert w.rect_of(hdr_set_id).is_some()
+
+        update_state(mut st, Msg.GoParent, mut cmds)
+        assert active_tab(st).path == "vein://archive//work/bundle.zip::src"
+        update_state(mut st, Msg.GoParent, mut cmds)
+        assert active_tab(st).path == "vein://archive//work/bundle.zip::"
+        update_state(mut st, Msg.GoParent, mut cmds)
+        assert active_tab(st).path == "/work"
+    } }
+}
+
+test "E2E T14.6 unified New Item modal creates templated file, closes menus, selects & highlights created item" {
+    provide { std.sys.Host, ui.WindowHost } { provide { std.sys.MemFs(), vein.core.MacBridge.Memory } {
+        std.sys.Fs.make_dir_all("/new_test")?
+        let st = init_state(.Some("/new_test"), 1000i64)
+        let cmds = ui.Cmds.new<Msg>()
+        let w = ui.Scene.open<Msg>(16, 1380.0, 880.0)
+        let sh = ui.Window.headless(.Dark)
+        w.prefer(.Instant)
+
+        update_state(mut st, Msg.OpenCustomContextMenuShift { x: 180.0, y: 180.0, target_idx: .None, for_columns: false, shift_held: false }, mut cmds)
+        assert st.context_menu.is_some()
+
+        update_state(mut st, Msg.OpenNewItemModal { kind: vein.core.NewItemKind.File }, mut cmds)
+        update_state(mut st, Msg.SetNewItemTemplate { template_id: "md" }, mut cmds)
+        update_state(mut st, Msg.SetNewItemName { name: "design" }, mut cmds)
+        let _ = w.step_host_with(st, mut sh, draw_app)
+        let ni_card = ui.key("root").child("modal_scrim").child("modal_center").child("ni_card")
+        assert w.rect_of(ni_card).is_some()
+
+        update_state(mut st, Msg.SubmitNewItem, mut cmds)
+        assert st.context_menu.is_none()
+        assert std.sys.Fs.exists("/new_test/design.md")?
+        let body = std.sys.Fs.read_text("/new_test/design.md")?
+        assert body.contains("# design")
+        assert st.highlighted_new_path == "/new_test/design.md"
+        match selected_entry(st) {
+            .Some(e) => assert e.name == "design.md"
+            .None => assert false
+        }
+    } }
+}
+
+test "E2E T14.7 viewport thumbnail scheduler prioritizes visible items and cancels scrolled-past requests" {
+    provide { std.sys.Host, ui.WindowHost } { provide { std.sys.MemFs(), vein.core.MacBridge.Memory } {
+        std.sys.Fs.make_dir_all("/pics")?
+        for i in 0u64..40u64 {
+            let fname = if i < 10u64 { "img_0$i.png" } else { "img_$i.png" }
+            std.sys.write_text("/pics/$fname", "png")?
+        }
+
+        let st = init_state(.Some("/pics"), 1000i64)
+        let cmds = ui.Cmds.new<Msg>()
+        let w = ui.Scene.open<Msg>(16, 1280.0, 720.0)
+        let sh = ui.Window.headless(.Dark)
+        w.prefer(.Instant)
+
+        update_state(mut st, Msg.SetViewMode { mode: vein.core.ViewMode.Gallery }, mut cmds)
+        let _ = w.step_host_with(st, mut sh, draw_app)
+        sync_scene_scroll(mut st, mut w)
+        let _ = pump_thumbnails(mut st, w, mut sh)
+
+        let saw_gen1 = false
+        for ev in vein.core.MacBridge.MemoryCtrl.events() {
+            if ev.kind == "thumb_viewport" && ev.arg1 == "1" && ev.arg2.contains("img_00.png") {
+                saw_gen1 = true
+            }
+        }
+        assert saw_gen1
+
+        let _ = w.eph.scroll_by(id_gallery_scroll(st), 2000.0, 4000.0, 2000u64)
+        sync_scene_scroll(mut st, mut w)
+        let _ = pump_thumbnails(mut st, w, mut sh)
+
+        let saw_gen2 = false
+        for ev in vein.core.MacBridge.MemoryCtrl.events() {
+            if ev.kind == "thumb_viewport" && ev.arg1 == "2" && ev.arg2.contains("img_39.png") {
+                saw_gen2 = true
+            }
+        }
+        assert saw_gen2
+        assert !st.thumb_requested.contains("/pics/img_00.png")
+    } }
+}
+
+test "E2E T14.8 Theme presets, IconTheme modes, and rich Folder/Email UniversalPreview render cleanly" {
+    provide { std.sys.Host, ui.WindowHost } { provide { std.sys.MemFs(), vein.core.MacBridge.Memory } {
+        std.sys.Fs.make_dir_all("/prev_test/sub")?
+        std.sys.write_text("/prev_test/sub/a.rs", "fn main() {}")?
+        std.sys.write_text("/prev_test/mail.eml", "From: alice@example.com\nTo: bob@example.com\nSubject: Status\nDate: Mon, 01 Dec 2025 10:00:00 +0000\n\nAll green.")?
+
+        let st = init_state(.Some("/prev_test"), 1000i64)
+        let cmds = ui.Cmds.new<Msg>()
+        let w = ui.Scene.open<Msg>(16, 1380.0, 880.0)
+        let sh = ui.Window.headless(.Dark)
+        w.prefer(.Instant)
+
+        let before_bg = active_palette(st).canvas
+        update_state(mut st, Msg.SetThemePreset { preset_id: "catppuccin_mocha" }, mut cmds)
+        update_state(mut st, Msg.SetIconTheme { theme: vein.core.IconTheme.BrandBadges }, mut cmds)
+        let after_bg = active_palette(st).canvas
+        assert before_bg != after_bg
+        assert current_view_prefs(st).icon_theme == vein.core.IconTheme.BrandBadges
+        let _ = w.step_host_with(st, mut sh, draw_app)
+
+        let uprev_id = ui.key("root").child("modal_scrim").child("modal_center").child("uprev_card")
+        let sub_idx = 0u64
+        let eml_idx = 0u64
+        for i in 0u64..st.entries.len() {
+            if st.entries[i].name == "sub" { sub_idx = i }
+            if st.entries[i].name == "mail.eml" { eml_idx = i }
+        }
+
+        update_state(mut st, Msg.SelectRow { idx: sub_idx }, mut cmds)
+        update_state(mut st, Msg.OpenUniversalPreview, mut cmds)
+        w.invalidate()
+        let _ = w.step_host_with(st, mut sh, draw_app)
+        assert w.rect_of(uprev_id).is_some()
+
+        update_state(mut st, Msg.CloseModal, mut cmds)
+        update_state(mut st, Msg.SelectRow { idx: eml_idx }, mut cmds)
+        update_state(mut st, Msg.OpenUniversalPreview, mut cmds)
+        w.invalidate()
+        let _ = w.step_host_with(st, mut sh, draw_app)
+        assert w.rect_of(uprev_id).is_some()
+    } }
+}

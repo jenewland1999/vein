@@ -1,0 +1,385 @@
+namespace vein.core
+
+@derive(Eq, Show, std.Json)
+pub struct GitFileStatus {
+    path: str
+    state: GitFileState
+    staged: bool = false
+}
+
+@derive(Eq, Show, std.Json)
+pub struct GitInspectResult {
+    summary: GitSummary
+    file_states: Vec<GitFileStatus>
+}
+
+/// Walks upward from `dir_path` to find an enclosing `.git` directory or worktree pointer file.
+/// Zero subprocesses when outside a Git repo!
+pub fn find_git_root(dir_path: str) -> Option<str> needs { std.sys.Fs } {
+    let cur = std.path.normalize(dir_path)
+    loop (depth: u64 = 0u64) {
+        if depth > 64u64 { break .None }
+        let dot_git = std.path.join(cur, ".git")
+        let has = try { std.sys.Fs.exists(dot_git)? } catch { std.sys.IoError { .. } => false }
+        if has { break .Some(cur) }
+        let .Some(p) = parent_dir(cur) else { break .None }
+        if p == cur { break .None }
+        cur = p
+        continue(depth + 1u64)
+    }
+}
+
+priv fn parse_u64_prefix(s: str) -> u64 {
+    let trimmed = s.trim()
+    std.num.parse_u64(trimmed) ?? 0u64
+}
+
+/// Ultra-fast zero-subprocess Git inspection (<0.1 ms): walks upward to find `.git` and reads
+/// `.git/HEAD` directly so folder navigation and Start Dashboard never block the UI thread.
+pub fn inspect_git_fast(dir_path: str) -> GitInspectResult needs { std.sys.Fs } {
+    let .Some(root) = find_git_root(dir_path) else {
+        return GitInspectResult { summary: GitSummary {}, file_states: [] }
+    }
+    let branch = read_head_branch(root)
+    GitInspectResult {
+        summary: GitSummary { is_repo: true, root: root.clone(), branch }
+        file_states: []
+    }
+}
+
+/// Fast read-only Git repo inspection (branch, upstream ahead/behind, staged/modified/untracked
+/// counts, and per-path status badges). Uses a tight 350ms timeout so normal repos always show
+/// live native Git badges automatically while massive monorepos fall back cleanly to `.git/HEAD`.
+pub fn inspect_git(dir_path: str) -> GitInspectResult needs { std.sys.Fs, std.sys.Process } {
+    let .Some(root) = find_git_root(dir_path) else {
+        return GitInspectResult { summary: GitSummary {}, file_states: [] }
+    }
+
+    let cmd = std.sys.command("git")
+    std.sys.in_dir(mut cmd, root)
+    std.sys.arg(mut cmd, "status")
+    std.sys.arg(mut cmd, "--porcelain=v2")
+    std.sys.arg(mut cmd, "--branch")
+    std.sys.arg(mut cmd, "--untracked-files=normal")
+    std.sys.arg(mut cmd, "--ignored=matching")
+    std.sys.timeout(mut cmd, 350000000u64)
+
+    let out = try {
+        std.sys.Process.run(cmd)?
+    } catch {
+        std.sys.IoError { .. } => {
+            return GitInspectResult {
+                summary: GitSummary { is_repo: true, root: root.clone(), branch: read_head_branch(root) }
+                file_states: []
+            }
+        }
+        std.sys.Nonzero { .. } => {
+            return GitInspectResult {
+                summary: GitSummary { is_repo: true, root: root.clone(), branch: read_head_branch(root) }
+                file_states: []
+            }
+        }
+    }
+
+    parse_porcelain_v2(root, out.stdout)
+}
+
+priv fn read_head_branch(root: str) -> str needs { std.sys.Fs } {
+    let head = try {
+        std.sys.Fs.read_text(std.path.join(root, ".git/HEAD"))?
+    } catch {
+        std.sys.IoError { .. } => return ""
+        std.Malformed { .. } => return ""
+    }
+    let trimmed = head.trim()
+    if trimmed.starts_with("ref: refs/heads/") {
+        let b: view str = trimmed[16u64..trimmed.len()]
+        return b.to_owned()
+    }
+    if trimmed.len() >= 7u64 {
+        let short: view str = trimmed[0u64..7u64]
+        return short.to_owned()
+    }
+    trimmed
+}
+
+pub fn parse_porcelain_v2(root: str, text: str) -> GitInspectResult {
+    let summary = GitSummary { is_repo: true, root: root.clone() }
+    let states: Vec<GitFileStatus> = []
+
+    for line in text.lines() {
+        if line.starts_with("# branch.head ") {
+            let b: view str = line[14u64..line.len()]
+            summary.branch = b.to_owned()
+        } else if line.starts_with("# branch.ab ") {
+            let ab: view str = line[12u64..line.len()]
+            let parts = ab.to_owned().split(" ")
+            if parts.len() >= 2u64 {
+                let a_str = parts[0]
+                let b_str = parts[1]
+                if a_str.starts_with("+") {
+                    let av: view str = a_str[1u64..a_str.len()]
+                    summary.ahead = parse_u64_prefix(av.to_owned())
+                }
+                if b_str.starts_with("-") {
+                    let bv: view str = b_str[1u64..b_str.len()]
+                    summary.behind = parse_u64_prefix(bv.to_owned())
+                }
+            }
+        } else if line.starts_with("? ") {
+            summary.untracked_count += 1u64
+            let rel: view str = line[2u64..line.len()]
+            states.push(GitFileStatus { path: std.path.join(root, rel.to_owned()), state: GitFileState.Untracked, staged: false })
+        } else if line.starts_with("! ") {
+            let rel: view str = line[2u64..line.len()]
+            states.push(GitFileStatus { path: std.path.join(root, rel.to_owned()), state: GitFileState.Ignored, staged: false })
+        } else if line.starts_with("1 ") && line.len() > 4u64 {
+            let x = line.byte(2u64)
+            let y = line.byte(3u64)
+            let is_staged = x != 46u8
+            let is_unstaged = y != 46u8
+            if is_staged { summary.staged_count += 1u64 }
+            if is_unstaged { summary.modified_count += 1u64 }
+            let path_part = nth_space_tail(line, 8u64)
+            if !path_part.is_empty() {
+                let st = if x == 65u8 && y == 46u8 {
+                    GitFileState.Added
+                } else if is_staged && is_unstaged {
+                    GitFileState.StagedModified
+                } else if x == 68u8 || y == 68u8 {
+                    GitFileState.Deleted
+                } else if is_staged && !is_unstaged {
+                    GitFileState.Staged
+                } else {
+                    GitFileState.Modified
+                }
+                states.push(GitFileStatus { path: std.path.join(root, path_part), state: st, staged: is_staged })
+            }
+        } else if line.starts_with("2 ") && line.len() > 4u64 {
+            summary.staged_count += 1u64
+            let path_part = nth_space_tail(line, 9u64)
+            let tab_parts = path_part.split("\t")
+            if !tab_parts.is_empty() && !tab_parts[0].is_empty() {
+                states.push(GitFileStatus { path: std.path.join(root, tab_parts[0]), state: GitFileState.Renamed, staged: true })
+            }
+        } else if line.starts_with("u ") {
+            summary.modified_count += 1u64
+            let path_part = nth_space_tail(line, 10u64)
+            if !path_part.is_empty() {
+                states.push(GitFileStatus { path: std.path.join(root, path_part), state: GitFileState.Conflict, staged: false })
+            }
+        }
+    }
+
+    GitInspectResult { summary: move summary, file_states: move states }
+}
+
+priv fn nth_space_tail(line: str, spaces: u64) -> str {
+    let seen: u64 = 0u64
+    for i in 0u64..line.len() {
+        if line.byte(i) == 32u8 {
+            seen += 1u64
+            if seen == spaces && i + 1u64 < line.len() {
+                let tail: view str = line[(i + 1u64)..line.len()]
+                return tail.to_owned()
+            }
+        }
+    }
+    ""
+}
+
+/// Applies per-file and per-folder Git status badges onto a directory listing.
+pub fn annotate_entries_with_git(mut entries: Vec<Entry>, git_info: GitInspectResult) {
+    if !git_info.summary.is_repo || git_info.file_states.is_empty() { return }
+    for i in 0u64..entries.len() {
+        let ep = std.path.normalize(entries[i].path)
+        let prefix = if ep == "/" { "/" } else { "$ep/" }
+        for fs in git_info.file_states {
+            let fp = std.path.normalize(fs.path)
+            if fp == ep {
+                entries[i].git_state = fs.state
+                break
+            } else if entries[i].is_dir && fp.starts_with(prefix) {
+                match fs.state {
+                    GitFileState.Clean | GitFileState.Ignored => {}
+                    GitFileState.Staged | GitFileState.Added | GitFileState.Renamed => {
+                        if entries[i].git_state == GitFileState.Clean || entries[i].git_state == GitFileState.Ignored {
+                            entries[i].git_state = GitFileState.Staged
+                        }
+                    }
+                    _ => {
+                        entries[i].git_state = GitFileState.Modified
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Lists local Git branch names for the repository containing `dir_path` (bounded 350ms timeout).
+pub fn list_git_branches(dir_path: str) -> Vec<str> needs { std.sys.Fs, std.sys.Process } {
+    let .Some(root) = find_git_root(dir_path) else { return [] }
+    let cmd = std.sys.command("git")
+    std.sys.in_dir(mut cmd, root)
+    std.sys.arg(mut cmd, "branch")
+    std.sys.arg(mut cmd, "--format=%(refname:short)")
+    std.sys.timeout(mut cmd, 350000000u64)
+
+    let out = try {
+        std.sys.Process.run(cmd)?
+    } catch {
+        std.sys.IoError { .. } => return []
+        std.sys.Nonzero { .. } => return []
+    }
+
+    let branches: Vec<str> = []
+    for ln in out.stdout.lines() {
+        let b = ln.trim()
+        if !b.is_empty() { branches.push(move b) }
+    }
+    branches
+}
+
+/// Switches the Git repository containing `dir_path` to `branch`.
+/// Fails cleanly with Git's stderr message if uncommitted changes would be overwritten.
+pub fn switch_git_branch(dir_path: str, branch: str) needs { std.sys.Fs, std.sys.Process } fails { VeinError } {
+    let .Some(root) = find_git_root(dir_path) else {
+        fail VeinError.InvalidInput { detail: "Not a Git repository" }
+    }
+    let clean_branch = branch.trim()
+    if clean_branch.is_empty() {
+        fail VeinError.InvalidInput { detail: "Branch name cannot be empty" }
+    }
+    let cmd = std.sys.command("git")
+    std.sys.in_dir(mut cmd, root)
+    std.sys.arg(mut cmd, "switch")
+    std.sys.arg(mut cmd, clean_branch)
+    std.sys.timeout(mut cmd, 5000000000u64)
+
+    let _ = try {
+        std.sys.Process.run(cmd)?
+    } catch {
+        std.sys.IoError { kind, path } => fail from_io_error(std.sys.IoError { kind, path })
+        std.sys.Nonzero { output } => {
+            let err = output.stderr.trim()
+            if err.is_empty() {
+                fail VeinError.Io { detail: "Failed to switch to branch $clean_branch" }
+            }
+            fail VeinError.Io { detail: err }
+        }
+    }
+}
+
+/// Creates and switches to a new local Git branch (`git switch -c <branch>`).
+pub fn create_git_branch(dir_path: str, branch: str) needs { std.sys.Fs, std.sys.Process } fails { VeinError } {
+    let .Some(root) = find_git_root(dir_path) else {
+        fail VeinError.InvalidInput { detail: "Not a Git repository" }
+    }
+    let clean = branch.trim()
+    if clean.is_empty() || clean.contains(" ") || clean.contains("..") {
+        fail VeinError.InvalidInput { detail: "Invalid branch name: $branch" }
+    }
+    let cmd = std.sys.command("git")
+    std.sys.in_dir(mut cmd, root)
+    std.sys.arg(mut cmd, "switch")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, clean)
+    std.sys.timeout(mut cmd, 5000000000u64)
+    let _ = try {
+        std.sys.Process.run(cmd)?
+    } catch {
+        std.sys.IoError { kind, path } => fail from_io_error(std.sys.IoError { kind, path })
+        std.sys.Nonzero { output } => {
+            let err = output.stderr.trim()
+            fail VeinError.Io { detail: if err.is_empty() { "Failed to create branch $clean" } else { err } }
+        }
+    }
+}
+
+/// Returns unified `git diff` (or `git diff --staged`) text for the repository or a specific file.
+pub fn git_diff_text(dir_path: str, staged: bool, file_path: Option<str>) -> str needs { std.sys.Fs, std.sys.Process } {
+    let .Some(root) = find_git_root(dir_path) else { return "" }
+    let cmd = std.sys.command("git")
+    std.sys.in_dir(mut cmd, root)
+    std.sys.arg(mut cmd, "diff")
+    if staged { std.sys.arg(mut cmd, "--staged") }
+    std.sys.arg(mut cmd, "--no-color")
+    if file_path is .Some(fp) {
+        std.sys.arg(mut cmd, "--")
+        std.sys.arg(mut cmd, fp)
+    }
+    std.sys.timeout(mut cmd, 3000000000u64)
+    let out = try {
+        std.sys.Process.run(cmd)?
+    } catch {
+        std.sys.IoError { .. } => return ""
+        std.sys.Nonzero { .. } => return ""
+    }
+    out.stdout
+}
+
+priv fn run_git(dir_path: str, args: Vec<str>, timeout_ns: u64, fallback_err: str) -> std.sys.Output needs { std.sys.Fs, std.sys.Process } fails { VeinError } {
+    let .Some(root) = find_git_root(dir_path) else {
+        fail VeinError.InvalidInput { detail: "Not a Git repository" }
+    }
+    let cmd = std.sys.command("git")
+    std.sys.in_dir(mut cmd, root)
+    for a in args { std.sys.arg(mut cmd, a) }
+    std.sys.timeout(mut cmd, timeout_ns)
+    try {
+        std.sys.Process.run(cmd)?
+    } catch {
+        std.sys.IoError { kind, path: ep } => fail from_io_error(std.sys.IoError { kind, path: ep })
+        std.sys.Nonzero { output } => {
+            let err = output.stderr.trim()
+            fail VeinError.Io { detail: if err.is_empty() { fallback_err } else { err } }
+        }
+    }
+}
+
+/// Runs `git push` in the repository containing `dir_path`.
+pub fn git_push(dir_path: str) -> str needs { std.sys.Fs, std.sys.Process } fails { VeinError } {
+    let out = run_git(dir_path, ["push"], 25000000000u64, "git push failed")?
+    let msg = out.stderr.trim()
+    if !msg.is_empty() { msg } else if !out.stdout.trim().is_empty() { out.stdout.trim() } else { "Pushed to remote" }
+}
+
+/// Runs `git pull --ff-only` (or standard `git pull`) in the repository containing `dir_path`.
+pub fn git_pull(dir_path: str) -> str needs { std.sys.Fs, std.sys.Process } fails { VeinError } {
+    let out = run_git(dir_path, ["pull"], 25000000000u64, "git pull failed")?
+    let msg = out.stdout.trim()
+    if !msg.is_empty() { msg } else { "Pulled latest changes" }
+}
+
+/// Stages a single path (`git add -- <path>`).
+pub fn git_stage_path(dir_path: str, path: str) needs { std.sys.Fs, std.sys.Process } fails { VeinError } {
+    let _ = run_git(dir_path, ["add", "--", path.clone()], 5000000000u64, "git add failed")?
+}
+
+/// Unstages a single path (`git restore --staged -- <path>`).
+pub fn git_unstage_path(dir_path: str, path: str) needs { std.sys.Fs, std.sys.Process } fails { VeinError } {
+    let _ = run_git(dir_path, ["restore", "--staged", "--", path.clone()], 5000000000u64, "git restore failed")?
+}
+
+/// Stages all changes (`git add -A`).
+pub fn git_stage_all(dir_path: str) needs { std.sys.Fs, std.sys.Process } fails { VeinError } {
+    let _ = run_git(dir_path, ["add", "-A"], 5000000000u64, "git add -A failed")?
+}
+
+/// Unstages all changes (`git reset HEAD`).
+pub fn git_unstage_all(dir_path: str) needs { std.sys.Fs, std.sys.Process } fails { VeinError } {
+    let _ = run_git(dir_path, ["reset", "HEAD"], 5000000000u64, "git reset HEAD failed")?
+}
+
+/// Creates a Git commit (`git commit -m <message>` or with `--amend`) and returns the first line of stdout.
+pub fn git_commit(dir_path: str, message: str, amend: bool) -> str needs { std.sys.Fs, std.sys.Process } fails { VeinError } {
+    let clean_msg = message.trim()
+    if clean_msg.is_empty() { fail VeinError.InvalidInput { detail: "Enter a commit message" } }
+    let args: Vec<str> = if amend { ["commit", "--amend", "-m", clean_msg] } else { ["commit", "-m", clean_msg] }
+    let out = run_git(dir_path, args, 15000000000u64, "git commit failed")?
+    for ln in out.stdout.lines() {
+        let first = ln.trim()
+        if !first.is_empty() { return first }
+    }
+    "Committed changes"
+}

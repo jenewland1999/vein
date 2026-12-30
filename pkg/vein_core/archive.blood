@@ -1,0 +1,449 @@
+namespace vein.core
+
+@derive(Eq, Show, Copy, std.Json)
+pub enum ArchiveFormat { Zip, TarGz, TarZst, Tar }
+
+pub fn archive_format_ext(f: ArchiveFormat) -> str {
+    match f {
+        ArchiveFormat.Zip => "zip", ArchiveFormat.TarGz => "tar.gz"
+        ArchiveFormat.TarZst => "tar.zst", ArchiveFormat.Tar => "tar"
+    }
+}
+
+pub fn archive_format_label(f: ArchiveFormat) -> str {
+    match f {
+        ArchiveFormat.Zip => "ZIP (.zip)", ArchiveFormat.TarGz => "TAR + GZIP (.tar.gz)"
+        ArchiveFormat.TarZst => "TAR + Zstandard (.tar.zst)", ArchiveFormat.Tar => "TAR Uncompressed (.tar)"
+    }
+}
+
+@derive(Eq, Show, Copy, std.Json)
+pub enum CompressionLevel { Store, Fast, Balanced, Maximum }
+
+pub fn compression_level_label(l: CompressionLevel) -> str {
+    match l {
+        CompressionLevel.Store => "Store (No Compression)", CompressionLevel.Fast => "Fast"
+        CompressionLevel.Balanced => "Balanced", CompressionLevel.Maximum => "Maximum"
+    }
+}
+
+@derive(Eq, Show, Copy, std.Json)
+pub enum ExtractMode { NewFolderKeep, NewFolderDelete, CustomFolderKeep, CustomFolderDelete, HereKeep, HereDelete }
+
+pub fn extract_mode_label(m: ExtractMode) -> str {
+    match m {
+        ExtractMode.NewFolderKeep => "Extract to New Folder (Keep Archive)"
+        ExtractMode.NewFolderDelete => "Extract to New Folder (Trash Archive)"
+        ExtractMode.CustomFolderKeep => "Extract to Custom Folder (Keep Archive)"
+        ExtractMode.CustomFolderDelete => "Extract to Custom Folder (Trash Archive)"
+        ExtractMode.HereKeep => "Extract Here (Keep Archive)"
+        ExtractMode.HereDelete => "Extract Here (Trash Archive)"
+    }
+}
+
+@derive(Eq, Show, std.Json)
+pub struct ArchiveCreateOptions {
+    name: str
+    format: ArchiveFormat = ArchiveFormat.Zip
+    level: CompressionLevel = CompressionLevel.Balanced
+    encrypt: bool = false
+    password: str = ""
+}
+
+@derive(Eq, Show, std.Json)
+pub struct ArchiveUri {
+    archive_path: str
+    inner_dir: str
+}
+
+priv fn is_zip_path(path: str) -> bool { ascii_lower(path).ends_with(".zip") }
+
+priv fn is_zst_path(path: str) -> bool {
+    let low = ascii_lower(path)
+    low.ends_with(".tar.zst") || low.ends_with(".tzst")
+}
+
+pub fn is_archive_path(path: str) -> bool {
+    let low = ascii_lower(path)
+    low.ends_with(".zip") || low.ends_with(".tar") || low.ends_with(".tar.gz")
+        || low.ends_with(".tgz") || low.ends_with(".tar.bz2") || low.ends_with(".tbz2")
+        || low.ends_with(".tar.xz") || low.ends_with(".txz")
+        || low.ends_with(".tar.zst") || low.ends_with(".tzst")
+}
+
+pub fn is_virtual_archive_uri(uri: str) -> bool { uri.starts_with("vein://archive/") }
+
+priv fn clean_inner_path(raw: str) -> str {
+    let s = raw.trim()
+    loop {
+        if s.starts_with("./") { let v: view str = s[2u64..s.len()]; s = v.to_owned(); continue }
+        if s.starts_with("/") { let v: view str = s[1u64..s.len()]; s = v.to_owned(); continue }
+        if s.ends_with("/") { let v: view str = s[0u64..(s.len() - 1u64)]; s = v.to_owned(); continue }
+        break
+    }
+    if s == "." { "" } else { s }
+}
+
+pub fn make_archive_uri(archive_path: str, inner_dir: str) -> str {
+    "vein://archive/${std.path.normalize(archive_path)}::${clean_inner_path(inner_dir)}"
+}
+
+pub fn parse_archive_uri(uri: str) -> Option<ArchiveUri> {
+    if !is_virtual_archive_uri(uri) { return .None }
+    let rest_v: view str = uri[15u64..uri.len()]
+    let rest = rest_v.to_owned()
+    if rest.is_empty() { return .None }
+    let sep_idx: Option<u64> = .None
+    if rest.len() >= 2u64 {
+        for i in 0u64..(rest.len() - 1u64) {
+            if rest.byte(i) == 58u8 && rest.byte(i + 1u64) == 58u8 { sep_idx = .Some(i); break }
+        }
+    }
+    match sep_idx {
+        .Some(idx) => {
+            let ap_v: view str = rest[0u64..idx]
+            let ap = ap_v.to_owned()
+            if ap.is_empty() { return .None }
+            let id_v: view str = rest[(idx + 2u64)..rest.len()]
+            .Some(ArchiveUri { archive_path: ap, inner_dir: clean_inner_path(id_v.to_owned()) })
+        }
+        .None => .Some(ArchiveUri { archive_path: rest, inner_dir: "" })
+    }
+}
+
+pub fn archive_stem_name(archive_path: str) -> str {
+    let name = leaf_name(std.path.normalize(archive_path))
+    let low = ascii_lower(name)
+    let suffixes: [str] = [".tar.gz", ".tar.zst", ".tar.bz2", ".tar.xz", ".tgz", ".tbz2", ".txz", ".tzst", ".zip", ".tar"]
+    for suf in suffixes {
+        if low.ends_with(suf) && name.len() > suf.len() {
+            let v: view str = name[0u64..(name.len() - suf.len())]
+            let stem = v.to_owned()
+            return if stem.is_empty() { "Archive" } else { stem }
+        }
+    }
+    if name.is_empty() { "Archive" } else { name }
+}
+
+priv fn find_zstd_bin() -> str needs { std.sys.Fs } fails { VeinError } {
+    let cands: [str] = ["/opt/homebrew/bin/zstd", "/usr/local/bin/zstd", "/usr/bin/zstd"]
+    for c in cands {
+        let ok = try { std.sys.Fs.exists(c)? } catch { std.sys.IoError { .. } => false }
+        if ok { return c.clone() }
+    }
+    fail VeinError.Unsupported { detail: "zstd is not installed (install via: brew install zstd)" }
+}
+
+priv fn ensure_dir(path: str) needs { std.sys.Fs } fails { VeinError } {
+    try { std.sys.Fs.make_dir_all(path)? } catch {
+        std.sys.IoError { kind, path: ep } => fail from_io_error(std.sys.IoError { kind, path: ep })
+    }
+}
+
+priv fn run_cmd(prog: str, dir: Option<str>, args: [str], timeout_ns: u64, label: str) -> str needs { std.sys.Process } fails { VeinError } {
+    let cmd = std.sys.command(prog)
+    match dir { .Some(d) => std.sys.in_dir(mut cmd, d), .None => () }
+    for a in args { std.sys.arg(mut cmd, a) }
+    std.sys.timeout(mut cmd, timeout_ns)
+    let out = try { std.sys.Process.run(cmd)? } catch {
+        std.sys.IoError { .. } => fail VeinError.Io { detail: "Failed to run $label" }
+        std.sys.Nonzero { output } => {
+            let err = output.stderr.trim()
+            fail VeinError.Io { detail: if err.is_empty() { "$label failed" } else { err } }
+        }
+    }
+    out.stdout
+}
+
+pub fn create_archive_with_options(
+    sources: [str],
+    dest_dir: str,
+    opts: ArchiveCreateOptions
+) -> str needs { std.sys.Fs, std.sys.Process } fails { VeinError } {
+    if sources.is_empty() { fail VeinError.InvalidInput { detail: "No items selected to archive" } }
+    if opts.encrypt {
+        if opts.password.is_empty() { fail VeinError.InvalidInput { detail: "Password is required when encryption is enabled" } }
+        if opts.format != ArchiveFormat.Zip { fail VeinError.Unsupported { detail: "Password encryption requires ZIP (.zip) format" } }
+    }
+    let norm_dir = std.path.normalize(dest_dir)
+    let ext = archive_format_ext(opts.format)
+    let raw_name = opts.name.trim()
+    let base_name = if raw_name.is_empty() { "Archive" } else { raw_name }
+    let full_name = if ascii_lower(base_name).ends_with(".$ext") { base_name } else { "$base_name.$ext" }
+    let dst = make_unique_path(std.path.join(norm_dir, full_name))?
+    let rel_names: Vec<str> = []
+    for raw in sources {
+        let nm = leaf_name(std.path.normalize(raw))
+        if !nm.is_empty() { rel_names.push(nm) }
+    }
+    if rel_names.is_empty() { fail VeinError.InvalidInput { detail: "No valid items to archive" } }
+
+    let args: Vec<str> = []
+    match opts.format {
+        ArchiveFormat.Zip => {
+            let lvl = match opts.level {
+                CompressionLevel.Store => "-0", CompressionLevel.Fast => "-1"
+                CompressionLevel.Balanced => "-6", CompressionLevel.Maximum => "-9"
+            }
+            args.push("-r"); args.push("-q"); args.push(lvl)
+            if opts.encrypt { args.push("-P"); args.push(opts.password.clone()) }
+            args.push(dst.clone())
+            for nm in rel_names { args.push(nm.clone()) }
+            let _ = run_cmd("/usr/bin/zip", .Some(norm_dir), args, 120000000000u64, "ZIP compression")?
+        }
+        ArchiveFormat.Tar => {
+            args.push("-cf"); args.push(dst.clone())
+            for nm in rel_names { args.push(nm.clone()) }
+            let _ = run_cmd("/usr/bin/tar", .Some(norm_dir), args, 120000000000u64, "TAR creation")?
+        }
+        ArchiveFormat.TarGz => {
+            let gz_lvl = match opts.level {
+                CompressionLevel.Store => "1", CompressionLevel.Fast => "1"
+                CompressionLevel.Balanced => "6", CompressionLevel.Maximum => "9"
+            }
+            args.push("-czf"); args.push(dst.clone())
+            args.push("--options"); args.push("gzip:compression-level=$gz_lvl")
+            for nm in rel_names { args.push(nm.clone()) }
+            let _ = run_cmd("/usr/bin/tar", .Some(norm_dir), args, 120000000000u64, "TAR.GZ compression")?
+        }
+        ArchiveFormat.TarZst => {
+            let zstd = find_zstd_bin()?
+            args.push("--use-compress-program=$zstd"); args.push("-cf"); args.push(dst.clone())
+            for nm in rel_names { args.push(nm.clone()) }
+            let _ = run_cmd("/usr/bin/tar", .Some(norm_dir), args, 120000000000u64, "TAR.ZST compression")?
+        }
+    }
+    dst
+}
+
+priv struct RawArchiveItem { path: str, is_dir: bool, is_symlink: bool, size: u64, perms: str }
+
+priv fn parse_listing_line(line: str, size_col: u64) -> Option<RawArchiveItem> {
+    if line.len() < 12u64 { return .None }
+    let b0 = line.byte(0u64)
+    if b0 != 45u8 && b0 != 100u8 && b0 != 108u8 && b0 != 63u8 { return .None }
+    let n = line.len()
+    let pos = 0u64
+    let tok = 0u64
+    let perms = ""
+    let size_str = "0"
+    loop {
+        while pos < n && (line.byte(pos) == 32u8 || line.byte(pos) == 9u8) { pos += 1u64 }
+        if pos >= n { return .None }
+        if tok == 8u64 { break }
+        let start = pos
+        while pos < n && line.byte(pos) != 32u8 && line.byte(pos) != 9u8 { pos += 1u64 }
+        let v: view str = line[start..pos]
+        if tok == 0u64 { perms = v.to_owned() }
+        if tok == size_col { size_str = v.to_owned() }
+        tok += 1u64
+    }
+    let tail_v: view str = line[pos..n]
+    let raw_path = tail_v.to_owned()
+    let is_symlink = b0 == 108u8
+    if is_symlink && raw_path.contains(" -> ") {
+        let sp = raw_path.split(" -> ")
+        if !sp.is_empty() { raw_path = sp[0].clone() }
+    }
+    let is_dir = b0 == 100u8 || raw_path.ends_with("/")
+    let clean = clean_inner_path(raw_path)
+    if clean.is_empty() { return .None }
+    .Some(RawArchiveItem { path: clean, is_dir, is_symlink, size: parse_i64(size_str).to_u64(), perms })
+}
+
+priv fn make_virtual_entry(norm_arch: str, prefix: str, name: str, is_dir: bool, is_symlink: bool, size: u64, perms: str) -> Entry {
+    let child_inner = if prefix.is_empty() { name.clone() } else { "$prefix/$name" }
+    let ext = if is_dir { "" } else { extract_ext(name) }
+    Entry {
+        name: name.clone(), path: make_archive_uri(norm_arch, child_inner)
+        is_dir, is_symlink, hidden: name.starts_with(".")
+        size: if is_dir { 0u64 } else { size }, modified_ns: 0i64
+        permissions: perms.clone(), ext: ext.clone(), category: classify_ext(is_dir, ext)
+    }
+}
+
+pub fn list_archive_entries(
+    archive_path: str,
+    inner_dir: str
+) -> Vec<Entry> needs { std.sys.Fs, std.sys.Process } fails { VeinError } {
+    let norm_arch = std.path.normalize(archive_path)
+    let prefix = clean_inner_path(inner_dir)
+    let is_zip = is_zip_path(norm_arch)
+    let stdout = if is_zip {
+        run_cmd("/usr/bin/unzip", .None, ["-Z", "-T", "-l", norm_arch.clone()], 30000000000u64, "unzip list")?
+    } else {
+        let args: Vec<str> = []
+        if is_zst_path(norm_arch) { args.push("--use-compress-program=${find_zstd_bin()?}") }
+        args.push("-tvf"); args.push(norm_arch.clone())
+        run_cmd("/usr/bin/tar", .None, args, 30000000000u64, "tar list")?
+    }
+    let size_col = if is_zip { 3u64 } else { 4u64 }
+    let seen_dirs: Map<str, bool> = Map.new<str, bool>()
+    let seen_files: Map<str, bool> = Map.new<str, bool>()
+    let entries: Vec<Entry> = []
+    for ln in stdout.split("\n") {
+        let .Some(item) = parse_listing_line(ln, size_col) else { continue }
+        let rel = if prefix.is_empty() {
+            item.path.clone()
+        } else if item.path.starts_with("$prefix/") {
+            let v: view str = item.path[(prefix.len() + 1u64)..item.path.len()]
+            v.to_owned()
+        } else { continue }
+        if rel.is_empty() { continue }
+        let slash_idx: Option<u64> = .None
+        for i in 0u64..rel.len() { if rel.byte(i) == 47u8 { slash_idx = .Some(i); break } }
+        match slash_idx {
+            .Some(idx) => {
+                let d_v: view str = rel[0u64..idx]
+                let dname = d_v.to_owned()
+                if dname.is_empty() || seen_dirs.contains(dname) { continue }
+                seen_dirs.insert(dname.clone(), true)
+                entries.push(make_virtual_entry(norm_arch, prefix, dname, true, false, 0u64, "drwxr-xr-x"))
+            }
+            .None => {
+                if item.is_dir {
+                    if seen_dirs.contains(rel) { continue }
+                    seen_dirs.insert(rel.clone(), true)
+                } else {
+                    if seen_files.contains(rel) { continue }
+                    seen_files.insert(rel.clone(), true)
+                }
+                entries.push(make_virtual_entry(norm_arch, prefix, rel, item.is_dir, item.is_symlink, item.size, item.perms))
+            }
+        }
+    }
+    entries
+}
+
+pub fn is_archive_encrypted(archive_path: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let norm = std.path.normalize(archive_path)
+    if !is_zip_path(norm) { return false }
+    let exists = try { std.sys.Fs.exists(norm)? } catch { std.sys.IoError { .. } => false }
+    if !exists { return false }
+    let cmd = std.sys.command("/usr/bin/unzip")
+    std.sys.arg(mut cmd, "-Z")
+    std.sys.arg(mut cmd, "-v")
+    std.sys.arg(mut cmd, norm)
+    std.sys.timeout(mut cmd, 15000000000u64)
+    let stdout = try { std.sys.Process.run(cmd)?.stdout } catch {
+        std.sys.Nonzero { output } => output.stdout
+        _ => return false
+    }
+    for ln in ascii_lower(stdout).split("\n") {
+        if ln.contains("security status:") && ln.contains("encrypted") && !ln.contains("not encrypted") {
+            return true
+        }
+    }
+    false
+}
+
+priv fn is_zip_pw_error(norm_arch: str, stderr: str, stdout: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let comb = ascii_lower("$stderr\n$stdout")
+    comb.contains("incorrect password") || comb.contains("password") || comb.contains("need pk compat")
+        || comb.contains("skipping") || is_archive_encrypted(norm_arch)
+}
+
+priv fn run_unzip_with_pw(norm_arch: str, args: [str], timeout_ns: u64, label: str) needs { std.sys.Fs, std.sys.Process } fails { VeinError } {
+    let cmd = std.sys.command("/usr/bin/unzip")
+    for a in args { std.sys.arg(mut cmd, a) }
+    std.sys.timeout(mut cmd, timeout_ns)
+    let _ = try { std.sys.Process.run(cmd)? } catch {
+        std.sys.IoError { .. } => fail VeinError.Io { detail: "Failed to run $label" }
+        std.sys.Nonzero { output } => {
+            if is_zip_pw_error(norm_arch, output.stderr, output.stdout) {
+                fail VeinError.PermissionDenied { path: "ARCHIVE_PASSWORD_REQUIRED" }
+            }
+            let err = output.stderr.trim()
+            fail VeinError.Io { detail: if err.is_empty() { "$label failed" } else { err } }
+        }
+    }
+}
+
+pub fn extract_single_archive_entry_with_password(
+    archive_path: str,
+    inner_path: str,
+    out_dir: str,
+    password: str
+) -> str needs { std.sys.Fs, std.sys.Process } fails { VeinError } {
+    let norm_arch = std.path.normalize(archive_path)
+    let norm_out = std.path.normalize(out_dir)
+    let clean = clean_inner_path(inner_path)
+    if clean.is_empty() { fail VeinError.InvalidInput { detail: "Archive entry path is empty" } }
+    ensure_dir(norm_out)?
+    if is_zip_path(norm_arch) {
+        let pw_arg = if password.is_empty() { "" } else { password.clone() }
+        run_unzip_with_pw(norm_arch.clone(), ["-o", "-j", "-P", pw_arg, norm_arch.clone(), clean.clone(), "-d", norm_out.clone()], 30000000000u64, "unzip entry")?
+        let out_file = std.path.join(norm_out, leaf_name(clean))
+        let ok = try { std.sys.Fs.exists(out_file)? } catch { std.sys.IoError { .. } => false }
+        if !ok {
+            if is_archive_encrypted(norm_arch) {
+                fail VeinError.PermissionDenied { path: "ARCHIVE_PASSWORD_REQUIRED" }
+            }
+            fail VeinError.Io { detail: "Failed to extract entry: $clean" }
+        }
+        out_file
+    } else {
+        let args: Vec<str> = []
+        if is_zst_path(norm_arch) { args.push("--use-compress-program=${find_zstd_bin()?}") }
+        args.push("-xf"); args.push(norm_arch); args.push("-C"); args.push(norm_out.clone()); args.push(clean.clone())
+        let _ = run_cmd("/usr/bin/tar", .None, args, 30000000000u64, "tar entry")?
+        std.path.join(norm_out, clean)
+    }
+}
+
+pub fn extract_single_archive_entry(
+    archive_path: str,
+    inner_path: str,
+    out_dir: str
+) -> str needs { std.sys.Fs, std.sys.Process } fails { VeinError } {
+    extract_single_archive_entry_with_password(archive_path, inner_path, out_dir, "")?
+}
+
+pub fn extract_archive_with_mode(
+    archive_path: str,
+    dest_dir: str,
+    mode: ExtractMode,
+    custom_folder_name: str,
+    password: str
+) -> str needs { std.sys.Fs, std.sys.Process, MacBridge } fails { VeinError } {
+    let norm_arch = std.path.normalize(archive_path)
+    let norm_dest = std.path.normalize(dest_dir)
+    let created_dir = mode != ExtractMode.HereKeep && mode != ExtractMode.HereDelete
+    let target = match mode {
+        ExtractMode.NewFolderKeep | ExtractMode.NewFolderDelete => {
+            make_unique_path(std.path.join(norm_dest, archive_stem_name(norm_arch)))?
+        }
+        ExtractMode.CustomFolderKeep | ExtractMode.CustomFolderDelete => {
+            let trimmed = custom_folder_name.trim()
+            if trimmed.is_empty() || trimmed.contains("/") || trimmed == "." || trimmed == ".." {
+                fail VeinError.InvalidInput { detail: "Invalid extraction folder name: $custom_folder_name" }
+            }
+            make_unique_path(std.path.join(norm_dest, trimmed))?
+        }
+        ExtractMode.HereKeep | ExtractMode.HereDelete => norm_dest.clone()
+    }
+    ensure_dir(target)?
+    if is_zip_path(norm_arch) {
+        let pw_arg = if password.is_empty() { "" } else { password.clone() }
+        let args: Vec<str> = ["-o", "-P", pw_arg, norm_arch.clone(), "-d", target.clone()]
+        try {
+            run_unzip_with_pw(norm_arch.clone(), args, 120000000000u64, "unzip extract")?
+        } catch {
+            e => {
+                if created_dir { let _ = try { std.sys.Fs.remove_tree(target)? } catch { _ => () } }
+                fail e
+            }
+        }
+    } else {
+        let args: Vec<str> = []
+        if is_zst_path(norm_arch) { args.push("--use-compress-program=${find_zstd_bin()?}") }
+        args.push("-xf"); args.push(norm_arch.clone()); args.push("-C"); args.push(target.clone())
+        let _ = run_cmd("/usr/bin/tar", .None, args, 120000000000u64, "tar extract")?
+    }
+    let trash_src = match mode {
+        ExtractMode.NewFolderDelete | ExtractMode.CustomFolderDelete | ExtractMode.HereDelete => true
+        _ => false
+    }
+    if trash_src { let _ = MacBridge.trash_item(norm_arch)? }
+    target
+}

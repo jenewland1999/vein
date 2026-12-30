@@ -1,0 +1,492 @@
+namespace vein.app
+
+/// Right Inspector (design audit §6): one flat surface on `canvas`, zero boxes, hairline sections.
+/// Multi-selection shows a summary + batch actions; empty selection inspects the current folder.
+pub fn draw_inspector(st: AppState, p: Palette, bw: f32, mut v: ui.View<Msg>) {
+    let reduced = st.engine.config.view.reduced_motion
+    let outer = v.style(ui.Style { bg: .Some(p.canvas) })
+    let sc_pad = ui.Insets { left: 0.0, top: 0.0, right: scroll_gutter(st), bottom: SP_7 }
+    v.stack("insp_sc_wrap", ui.Box { w: .Fixed { pt: st.inspector_w }, h: .Fill, style: outer }) { mut v =>
+        v.scroll("inspector_${st.insp_gen}", ui.Box { w: .Fill, h: .Fill, pad: sc_pad }) { mut v =>
+            if selected_count(st) > 1u64 {
+                draw_insp_multi(st, p, bw, mut v)
+            } else if selected_entry(st) is .Some(e) {
+                draw_insp_entry(st, p, bw, e, mut v)
+            } else {
+                draw_insp_current_folder(st, p, bw, mut v)
+            }
+        }
+        draw_scroll_fades(mut v, "insp_fade", p.canvas, st.scroll_insp_y, st.scroll_insp_vh, 1100.0, 20.0, reduced)
+        draw_overlay_scrollbar(mut v, "sb_insp", "inspector", st.scroll_insp_y, st.scroll_insp_vh, 1100.0, st, p)
+    }
+}
+
+priv fn insp_text_w(st: AppState) -> f32 {
+    st.inspector_w - scroll_gutter(st) - 2.0 * SP_6
+}
+
+priv fn insp_body(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { pad: ui.Insets.xy(SP_6, 0.0) })
+}
+
+priv fn insp_hover_st(mut v: ui.View<Msg>, hover: ui.Color, pad_x: f32, st: AppState) -> ui.StyleId {
+    let tr = motion_tr(st.engine.config.view.reduced_motion, M_HOVER, true)
+    v.style(ui.Style { hover_bg: .Some(hover), pressed_opacity: .Some(0.84), radius: R_SM, pad: ui.Insets.xy(pad_x, 0.0), transition: tr })
+}
+
+priv fn insp_date(st: AppState, ns: i64) -> str {
+    let prefs = current_view_prefs(st)
+    vein.core.format_date(ns, st.now_ns, prefs.date_format, prefs.clock_format, false, vein.core.DateContext.Inspector)
+}
+
+priv fn insp_overview_line(ov: vein.core.FolderOverview) -> str {
+    let fl = if ov.folder_count == 1u64 { "folder" } else { "folders" }
+    let fi = if ov.file_count == 1u64 { "file" } else { "files" }
+    "${ov.folder_count} $fl · ${ov.file_count} $fi · ${vein.core.format_size(ov.total_bytes)}"
+}
+
+/// Permissions row in the user's preferred format; monospace only for Symbolic/Octal.
+priv fn insp_perm_kv(mut v: ui.View<Msg>, key: str, rwx: str, octal: str, is_dir: bool, st: AppState, p: Palette) {
+    let fmt = current_view_prefs(st).permission_format
+    let val = vein.core.format_permissions(rwx, octal, is_dir, fmt)
+    let tip = vein.core.format_permissions_detail(rwx, octal, is_dir)
+    insp_kv(mut v, key, "Permissions", val, fmt != vein.core.PermissionFormat.Human, tip, st, p)
+}
+
+/// Vault root for the Inspector: the selected vault dir, or the vault that contains the current folder.
+priv fn insp_vault_path(st: AppState) -> str {
+    let vps = st.engine.config.vault_paths.view_of()
+    let cur = current_path(st)
+    if selected_entry(st) is .Some(e) {
+        if vein.core.is_inside_vault(e.path, vps) is .Some(vr) { return vr }
+        if vein.core.is_inside_vault(cur, vps) is .Some(vr) { return vr }
+        if e.is_dir { return std.path.normalize(e.path) }
+    }
+    if vein.core.is_inside_vault(cur, vps) is .Some(vr) { return vr }
+    std.path.normalize(cur)
+}
+
+/// Shared section anatomy (§6.4): inset hairline (16pt above/below) + 11/1 `ink_subtle` Title Case title.
+priv fn draw_insp_section(mut v: ui.View<Msg>, key: str, title: str, st: AppState, p: Palette, bw: f32) {
+    let line_wrap = v.style(ui.Style { pad: ui.Insets.all(SP_6) })
+    let line = v.style(ui.Style { bg: .Some(p.hairline) })
+    let title_wrap = v.style(ui.Style { pad: ui.Insets { left: SP_6, top: 0.0, right: SP_6, bottom: SP_4 } })
+    let t_st = v.style(ui.Style { color: .Some(p.ink_subtle), font: ui_font(11.0, 1u8, st.has_geist) })
+    v.col("${key}_hl", ui.Box { w: .Fill, h: .Hug, style: line_wrap }) { mut v =>
+        v.spacer_styled("${key}_hll", .Fill, .Fixed { pt: bw }, line)
+    }
+    v.col("${key}_tw", ui.Box { w: .Fill, h: .Hug, style: title_wrap }) { mut v =>
+        v.text("${key}_t", title, t_st)
+    }
+}
+
+/// Key/value row: 96pt `ink_subtle` key column, 12/0 `ink` value, optional hover tooltip.
+priv fn insp_kv(mut v: ui.View<Msg>, key: str, k: str, val: str, mono: bool, tip: str, st: AppState, p: Palette) {
+    let k_st = v.style(ui.Style { color: .Some(p.ink_subtle), font: ui_font(12.0, 0u8, st.has_geist) })
+    let v_font = if mono { mono_font(12.0, false, st.has_geist_mono) } else { ui_font(12.0, 0u8, st.has_geist) }
+    let v_st = v.style(ui.Style { color: .Some(p.ink), font: v_font })
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 22.0 }, align: .Center }) { mut v =>
+        v.text_box("${key}_k", k, .Fixed { pt: 96.0 }, .Hug, k_st)
+        v.text_box("${key}_v", fit_label(val, insp_text_w(st) - 96.0, 12.0), .Fill, .Hug, v_st)
+    }
+    if !tip.is_empty() { attach_hover_tip(mut v, key, tip) }
+}
+
+/// Quiet ghost text button (no fill, no border; `surface_hover` on hover).
+priv fn insp_ghost_btn(mut v: ui.View<Msg>, key: str, label: str, st: AppState, p: Palette, move msg: Msg) {
+    let bs = insp_hover_st(mut v, p.surface_hover, 6.0, st)
+    let ts = v.style(ui.Style { color: .Some(p.ink_muted), font: ui_font(11.0, 1u8, st.has_geist) })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 22.0 }, align: .Center, style: bs }) { mut v =>
+        v.on_click(move msg)
+        v.describe(ui.SELECTABLE, label)
+        v.text("${key}_t", label, ts)
+    }
+}
+
+/// Name row (§6.2): 14/2 middle-truncated name + optional `⋯` (ICON_BTN 28) + 12/0 meta line.
+priv fn draw_insp_name_row(mut v: ui.View<Msg>, name: str, meta: str, meta_tip: str, show_more: bool, st: AppState, p: Palette) {
+    let pad = v.style(ui.Style { pad: ui.Insets { left: SP_6, top: SP_6, right: SP_6, bottom: 0.0 } })
+    let nm_st = v.style(ui.Style { color: .Some(p.ink), font: ui_font(14.0, 2u8, st.has_geist) })
+    let meta_st = v.style(ui.Style { color: .Some(p.ink_muted), font: ui_font(12.0, 0u8, st.has_geist) })
+    let more_st = insp_hover_st(mut v, if st.insp_menu_open { p.surface_active } else { p.surface_hover }, 0.0, st)
+    let name_w = if show_more { insp_text_w(st) - ICON_BTN - SP_4 } else { insp_text_w(st) }
+    v.col("insp_head", ui.Box { w: .Fill, h: .Hug, gap: SP_2, style: pad }) { mut v =>
+        v.row("insp_name_row", ui.Box { w: .Fill, h: .Fixed { pt: ICON_BTN }, gap: SP_4, align: .Center }) { mut v =>
+            v.text_box("insp_name", fit_label(name, name_w, 14.0), .Fill, .Hug, nm_st)
+            if show_more {
+                v.row("insp_more", ui.Box { w: .Fixed { pt: ICON_BTN }, h: .Fixed { pt: ICON_BTN }, align: .Center, justify: .Center, style: more_st }) { mut v =>
+                    v.on_click(Msg.ToggleInspMenu)
+                    v.describe(ui.SELECTABLE, "More Actions")
+                    v.system_symbol("insp_more_s", "ellipsis", 14.0, 13.5, 1u8, ui.IconTint.Color { color: p.ink_muted })
+                }
+            }
+        }
+        if !meta.is_empty() {
+            v.text_box("insp_meta", meta, .Fill, .Hug, meta_st)
+            if !meta_tip.is_empty() { attach_hover_tip(mut v, "insp_meta", meta_tip) }
+        }
+    }
+}
+
+/// Multi-selection: flat summary + hairline-separated batch actions.
+priv fn draw_insp_multi(st: AppState, p: Palette, bw: f32, mut v: ui.View<Msg>) {
+    let idxs = selected_indices(st)
+    let ov = vein.core.FolderOverview {}
+    for i in idxs {
+        if i < st.entries.len() {
+            if st.entries[i].is_dir { ov.folder_count = ov.folder_count + 1u64 } else { ov.file_count = ov.file_count + 1u64 }
+            ov.total_bytes = ov.total_bytes + st.entries[i].size
+        }
+    }
+    draw_insp_name_row(mut v, "${idxs.len()} Items Selected", insp_overview_line(ov), "", false, st, p)
+    draw_insp_section(mut v, "insp_batch", "Actions", st, p, bw)
+    let body = insp_body(mut v)
+    v.col("insp_batch_b", ui.Box { w: .Fill, h: .Hug, gap: SP_1, style: body }) { mut v =>
+        insp_action_row(mut v, "insp_ba_nf", "New Folder with Selection…", "folder.badge.plus", false, st, p, Msg.OpenNewFolderWithSelectionModal)
+        insp_action_row(mut v, "insp_ba_zip", "Compress…", "archivebox", false, st, p, Msg.OpenCreateArchiveModal)
+        insp_action_row(mut v, "insp_ba_ren", "Bulk Rename…", "pencil", false, st, p, Msg.OpenBulkRenameModal)
+        insp_action_row(mut v, "insp_ba_cut", "Cut", "scissors", false, st, p, Msg.CutSelected)
+        insp_action_row(mut v, "insp_ba_cp", "Copy", "doc.on.doc", false, st, p, Msg.CopySelected)
+        let line = v.style(ui.Style { bg: .Some(p.hairline) })
+        v.spacer_styled("insp_ba_hl", .Fill, .Fixed { pt: bw }, line)
+        insp_action_row(mut v, "insp_ba_tr", "Move to Trash", "trash", true, st, p, Msg.TrashSelected)
+    }
+}
+
+priv fn insp_action_row(mut v: ui.View<Msg>, key: str, label: str, sym: str, danger: bool, st: AppState, p: Palette, move msg: Msg) {
+    let col = if danger { p.danger } else { p.ink }
+    let rs = insp_hover_st(mut v, if danger { p.danger_soft } else { p.surface_hover }, SP_3, st)
+    let ts = v.style(ui.Style { color: .Some(col), font: ui_font(12.5, 0u8, st.has_geist) })
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, gap: SP_4, align: .Center, style: rs }) { mut v =>
+        v.on_click(move msg)
+        v.describe(ui.SELECTABLE, label)
+        v.system_symbol("${key}_s", sym, 12.5, 12.0, 1u8, ui.IconTint.Color { color: if danger { p.danger } else { p.ink_subtle } })
+        v.text("${key}_t", label, ts)
+    }
+}
+
+/// Edge-to-edge borderless preview (§6.1): image fit to width (max 240), else 48pt glyph in a 110pt area.
+priv fn draw_insp_preview(st: AppState, p: Palette, e: vein.core.Entry, is_sens: bool, mut v: ui.View<Msg>) {
+    if !is_sens && !e.is_dir && st.thumbs.lookup(e.path) is .Some(th) {
+        let fit = fit_box(th.width, th.height, st.inspector_w - scroll_gutter(st), 240.0)
+        v.stack("insp_prev", ui.Box { w: .Fill, h: .Fixed { pt: fit.h } }) { mut v =>
+            v.on_click(Msg.OpenUniversalPreview)
+            v.describe(ui.SELECTABLE, "Open Preview")
+            v.row("insp_prev_c", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.image_styled("insp_img", fit, th.image_id, ui.StyleId.none())
+            }
+            if e.category == vein.core.FileCategory.Video {
+                let ov = v.style(ui.Style { opacity: 0.0, hover_opacity: .Some(1.0), transition: motion_tr(true, M_HOVER, true) })
+                let circ = v.style(ui.Style { bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 0.5)), corners: ui.CornerShape.Capsule })
+                v.row("insp_play", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: ov }) { mut v =>
+                    v.on_click(Msg.OpenUniversalPreview)
+                    v.row("insp_play_c", ui.Box { w: .Fixed { pt: 40.0 }, h: .Fixed { pt: 40.0 }, align: .Center, justify: .Center, style: circ }) { mut v =>
+                        v.system_symbol("insp_play_s", "play.fill", 20.0, 19.5, 1u8, ui.IconTint.Color { color: ui.Color.srgb(255u8, 255u8, 255u8, 1.0) })
+                    }
+                }
+            }
+        }
+        return
+    }
+    v.row("insp_prev", ui.Box { w: .Fill, h: .Fixed { pt: 110.0 }, align: .Center, justify: .Center }) { mut v =>
+        if is_sens {
+            v.describe(ui.SELECTABLE, "Hidden by Privacy Mode")
+            v.system_symbol("insp_sens", "eye.slash", 40.0, 39.0, 1u8, ui.IconTint.Color { color: p.ink_faint })
+        } else {
+            v.on_click(Msg.OpenUniversalPreview)
+            v.describe(ui.SELECTABLE, "Open Preview")
+            draw_entry_glyph(mut v, "insp_glyph", e, p, 48.0)
+        }
+    }
+}
+
+/// Single selection: preview, name row, Details, Camera, Appearance (folders), Activity.
+priv fn draw_insp_entry(st: AppState, p: Palette, bw: f32, e: vein.core.Entry, mut v: ui.View<Msg>) {
+    let privacy = st.engine.config.privacy_mode
+    let is_sens = privacy && vein.core.is_sensitive_filename(e.name)
+    let name = if is_sens { "•••• (sensitive)" } else if e.name.ends_with(".veinenc") { vein.core.vault_display_name(e.name) } else { e.name.clone() }
+    let meta = if !e.is_dir {
+        "${vein.core.format_size(e.size)} · Modified ${insp_date(st, e.modified_ns)}"
+    } else if st.preview is .Some(doc) && doc.path == e.path && doc.folder_overview is .Some(ov) {
+        insp_overview_line(ov)
+    } else { "Folder" }
+    draw_insp_preview(st, p, e, is_sens, mut v)
+    draw_insp_name_row(mut v, name, meta, "", true, st, p)
+
+    draw_insp_section(mut v, "insp_det", "Details", st, p, bw)
+    let body = insp_body(mut v)
+    v.col("insp_det_b", ui.Box { w: .Fill, h: .Hug, style: body }) { mut v =>
+        let kind = if e.is_dir { "Folder" } else if e.ext.is_empty() { category_label(e.category) } else { "${category_label(e.category)} (.${e.ext})" }
+        insp_kv(mut v, "insp_kv_kind", "Kind", kind, false, "", st, p)
+        if !is_sens && st.thumbs.lookup(e.path) is .Some(th) { insp_kv(mut v, "insp_kv_dim", "Dimensions", "${th.width} × ${th.height}", false, "", st, p) }
+        if !e.is_dir { insp_kv(mut v, "insp_kv_size", "Size", vein.core.format_size(e.size), false, "${e.size} bytes", st, p) }
+        if e.created_ns > 0i64 { insp_kv(mut v, "insp_kv_cre", "Created", insp_date(st, e.created_ns), false, "", st, p) }
+        insp_kv(mut v, "insp_kv_mod", "Modified", insp_date(st, e.modified_ns), false, "", st, p)
+        if e.last_opened_ns > 0i64 { insp_kv(mut v, "insp_kv_lo", "Last Opened", insp_date(st, e.last_opened_ns), false, "", st, p) }
+        if !e.owner.is_empty() { insp_kv(mut v, "insp_kv_own", "Owner", if privacy { "••••" } else { e.owner.clone() }, false, "", st, p) }
+        if !e.permissions.is_empty() { insp_perm_kv(mut v, "insp_kv_perm", e.permissions, e.permissions_octal, e.is_dir, st, p) }
+        if st.git_info.summary.is_repo { insp_kv(mut v, "insp_kv_git", "Git Status", vein.core.git_state_label(e.git_state), false, "", st, p) }
+        if !is_sens {
+            let shown_path = if privacy { redact_path_display(e.path) } else { e.path.clone() }
+            insp_kv(mut v, "insp_kv_path", "Path", shown_path, false, shown_path, st, p)
+        }
+    }
+    if is_sens { return }
+
+    if !e.is_dir && vein.core.is_archive_path(e.path) {
+        draw_insp_section(mut v, "insp_arc", "Archive", st, p, bw)
+        let arc_body = insp_body(mut v)
+        v.row("insp_arc_b", ui.Box { w: .Fill, h: .Hug, gap: SP_2, align: .Center, style: arc_body }) { mut v =>
+            insp_ghost_btn(mut v, "insp_arc_br", "Browse Contents", st, p, Msg.BrowseArchive { path: e.path.clone() })
+            insp_ghost_btn(mut v, "insp_arc_ex", "Extract…", st, p, Msg.OpenExtractArchiveModal { path: e.path.clone() })
+        }
+    }
+    if !st.preview_exif.is_empty() {
+        draw_insp_section(mut v, "insp_cam", "Camera", st, p, bw)
+        let cam_body = insp_body(mut v)
+        v.col("insp_cam_b", ui.Box { w: .Fill, h: .Hug, style: cam_body }) { mut v =>
+            for i in 0u64..st.preview_exif.len() {
+                let f = st.preview_exif[i]
+                insp_kv(mut v, "insp_exif_$i", f.label, f.value, false, "", st, p)
+            }
+        }
+    }
+    draw_insp_vault(st, p, bw, mut v)
+    if e.is_dir { draw_insp_appearance(st, p, bw, mut v) }
+    draw_insp_activity(st, p, bw, e.created_ns, mut v)
+}
+
+/// Empty selection: inspect the current folder (§6.5). Never blank.
+priv fn draw_insp_current_folder(st: AppState, p: Palette, bw: f32, mut v: ui.View<Msg>) {
+    let app = st.preview_appearance
+    let col = if app.color > 0u8 { folder_tint_color(p, app.color) } else { p.icon_folder }
+    let sym = if app.symbol.is_empty() { "folder" } else { app.symbol.clone() }
+    v.row("insp_prev", ui.Box { w: .Fill, h: .Fixed { pt: 110.0 }, align: .Center, justify: .Center }) { mut v =>
+        v.system_symbol("insp_cf_glyph", sym, 48.0, 47.0, 1u8, ui.IconTint.Color { color: col })
+    }
+    let cur = current_path(st)
+    let name = if st.engine.config.privacy_mode { redact_path_display(tab_title_for_path(cur)) } else { tab_title_for_path(cur) }
+    let meta = if st.current_dir_overview is .Some(ov) { insp_overview_line(ov) } else { "" }
+    let tip = if st.current_dir_overview is .Some(ov) { "${ov.code_count} code · ${ov.media_count} media · ${ov.doc_count} documents · ${ov.other_count} other" } else { "" }
+    draw_insp_name_row(mut v, name, meta, tip, true, st, p)
+    if st.current_dir_entry is .Some(de) {
+        let privacy = st.engine.config.privacy_mode
+        draw_insp_section(mut v, "insp_cfd", "Details", st, p, bw)
+        let body = insp_body(mut v)
+        v.col("insp_cfd_b", ui.Box { w: .Fill, h: .Hug, style: body }) { mut v =>
+            insp_kv(mut v, "insp_cf_kind", "Kind", "Folder", false, "", st, p)
+            if !de.owner.is_empty() { insp_kv(mut v, "insp_cf_own", "Owner", if privacy { "••••" } else { de.owner.clone() }, false, "", st, p) }
+            if !de.permissions.is_empty() { insp_perm_kv(mut v, "insp_cf_perm", de.permissions, de.permissions_octal, true, st, p) }
+            if de.created_ns > 0i64 { insp_kv(mut v, "insp_cf_cre", "Created", insp_date(st, de.created_ns), false, "", st, p) }
+            if de.modified_ns > 0i64 { insp_kv(mut v, "insp_cf_mod", "Modified", insp_date(st, de.modified_ns), false, "", st, p) }
+            if de.last_opened_ns > 0i64 { insp_kv(mut v, "insp_cf_lo", "Last Opened", insp_date(st, de.last_opened_ns), false, "", st, p) }
+            let shown_path = if privacy { redact_path_display(cur) } else { cur.clone() }
+            insp_kv(mut v, "insp_cf_path", "Path", shown_path, false, shown_path, st, p)
+        }
+    }
+    draw_insp_vault(st, p, bw, mut v)
+    draw_insp_appearance(st, p, bw, mut v)
+    draw_insp_git(st, p, bw, mut v)
+    draw_insp_activity(st, p, bw, 0i64, mut v)
+}
+
+/// Folder Appearance (§11.2): 9 colour swatches, Icon + Change, editable Description.
+priv fn draw_insp_appearance(st: AppState, p: Palette, bw: f32, mut v: ui.View<Msg>) {
+    let app = st.preview_appearance
+    let g = st.has_geist
+    draw_insp_section(mut v, "insp_app", "Appearance", st, p, bw)
+    let body = insp_body(mut v)
+    let k_st = v.style(ui.Style { color: .Some(p.ink_subtle), font: ui_font(12.0, 0u8, g) })
+    let v_st = v.style(ui.Style { color: .Some(p.ink), font: ui_font(12.0, 0u8, g) })
+    v.col("insp_app_b", ui.Box { w: .Fill, h: .Hug, gap: SP_3, style: body }) { mut v =>
+        v.row("insp_sw", ui.Box { w: .Fill, h: .Fixed { pt: 24.0 }, gap: SP_2, align: .Center }) { mut v =>
+            for idx in 0u8..9u8 {
+                let sel = app.color == idx
+                let ring = v.style(ui.Style { corners: ui.CornerShape.Capsule, border: if sel { .Some(p.ink) } else { .None }, border_w: if sel { 2.0 } else { 0.0 } })
+                let dot = v.style(ui.Style { bg: .Some(folder_tint_color(p, idx)), corners: ui.CornerShape.Capsule })
+                v.row("insp_sw_$idx", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, align: .Center, justify: .Center, style: ring }) { mut v =>
+                    v.on_click(Msg.SetFolderColor { color: idx })
+                    v.describe(if sel { ui.SELECTED | ui.SELECTABLE } else { ui.SELECTABLE }, vein.core.folder_color_name(idx))
+                    if idx == 0u8 {
+                        v.system_symbol("insp_swn", "slash.circle", 16.0, 15.5, 0u8, ui.IconTint.Color { color: p.ink_faint })
+                    } else {
+                        v.rect("insp_swd_$idx", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, style: dot })
+                    }
+                }
+            }
+        }
+        let sym = if app.symbol.is_empty() { "folder" } else { app.symbol.clone() }
+        let tint = if app.color > 0u8 { folder_tint_color(p, app.color) } else { p.icon_folder }
+        v.row("insp_icon_row", ui.Box { w: .Fill, h: .Fixed { pt: 24.0 }, gap: SP_3, align: .Center }) { mut v =>
+            v.text_box("insp_icon_k", "Icon", .Fixed { pt: 96.0 }, .Hug, k_st)
+            v.system_symbol("insp_icon_s", sym, 16.0, 15.5, 1u8, ui.IconTint.Color { color: tint })
+            v.text_box("insp_icon_n", truncate_label(sym, 18u64), .Fill, .Hug, v_st)
+            insp_ghost_btn(mut v, "insp_icon_chg", "Change", st, p, Msg.OpenFolderIconPicker)
+        }
+        v.text("insp_desc_k", "Description", k_st)
+        let has_desc = !app.description.is_empty()
+        let d_box = v.style(ui.Style { hover_bg: .Some(p.surface_hover), radius: R_SM, pad: ui.Insets.all(6.0) })
+        let d_txt = v.style(ui.Style { color: .Some(if has_desc { p.ink } else { p.ink_faint }), font: ui_font(12.0, 0u8, g) })
+        v.col("insp_desc", ui.Box { w: .Fill, h: .Hug, style: d_box }) { mut v =>
+            v.on_click(Msg.OpenFolderDescEdit)
+            v.describe(ui.SELECTABLE, "Edit Description")
+            v.text_box("insp_desc_t", if has_desc { app.description.clone() } else { "Add a description…" }, .Fill, .Hug, d_txt)
+        }
+    }
+}
+
+/// Encrypted Vault (§ vaults): read-only PQC info, per-vault re-auth pills, Hide and Lock actions.
+priv fn draw_insp_vault(st: AppState, p: Palette, bw: f32, mut v: ui.View<Msg>) {
+    let vm = match st.current_vault_manifest { .Some(m) => m, .None => return }
+    let vpath = insp_vault_path(st)
+    let g = st.has_geist
+    draw_insp_section(mut v, "insp_vlt", "Encrypted Vault", st, p, bw)
+    let body = insp_body(mut v)
+    let k_st = v.style(ui.Style { color: .Some(p.ink_subtle), font: ui_font(12.0, 0u8, g) })
+    let note_st = v.style(ui.Style { color: .Some(p.ink_subtle), font: ui_font(11.0, 0u8, g) })
+    v.col("insp_vlt_b", ui.Box { w: .Fill, h: .Hug, gap: SP_2, style: body }) { mut v =>
+        insp_kv(mut v, "insp_vlt_alg", "Encryption", vm.pqc_algorithm, false, vm.pqc_algorithm, st, p)
+        v.text_box("insp_vlt_note", "Post-quantum hybrid · Touch ID enabled by default", .Fill, .Hug, note_st)
+        v.text("insp_vlt_rk", "Re-authenticate", k_st)
+        let ls = ["Every access", "1m", "5m", "15m", "1h", "App close"]
+        let secs = [0u64, 60u64, 300u64, 900u64, 3600u64, 999999999u64]
+        for r in 0u64..2u64 {
+            v.row("insp_vlt_ra_$r", ui.Box { w: .Fill, h: .Hug, gap: SP_1, align: .Center }) { mut v =>
+                for i in (r * 3u64)..(r * 3u64 + 3u64) {
+                    let on = if secs[i] >= 86400u64 { vm.reauth_timeout_secs >= 86400u64 } else { vm.reauth_timeout_secs == secs[i] }
+                    insp_pill(mut v, "insp_vra_$i", ls[i], on, st, p, Msg.SetVaultReauthTimeout { vault_path: vpath.clone(), secs: secs[i] })
+                }
+            }
+        }
+        v.row("insp_vlt_acts", ui.Box { w: .Fill, h: .Hug, gap: SP_2, align: .Center }) { mut v =>
+            insp_ghost_btn(mut v, "insp_vlt_hide", if vm.hidden { "Unhide Vault" } else { "Hide Vault" }, st, p, Msg.ToggleVaultHidden { vault_path: vpath.clone() })
+            insp_ghost_btn(mut v, "insp_vlt_lock", "Lock Now", st, p, Msg.LockVault { path: vpath })
+        }
+    }
+}
+
+/// Flat selectable pill: `surface_active` fill + `ink` when selected, quiet `ink_muted` otherwise.
+priv fn insp_pill(mut v: ui.View<Msg>, key: str, label: str, sel: bool, st: AppState, p: Palette, move msg: Msg) {
+    let tr = motion_tr(st.engine.config.view.reduced_motion, M_HOVER, true)
+    let bs = v.style(ui.Style { bg: if sel { .Some(p.surface_active) } else { .None }, hover_bg: .Some(p.surface_hover), corners: ui.CornerShape.Capsule, pad: ui.Insets.xy(SP_4, 0.0), transition: tr })
+    let ts = v.style(ui.Style { color: .Some(if sel { p.ink } else { p.ink_muted }), font: ui_font(11.0, if sel { 2u8 } else { 1u8 }, st.has_geist) })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 22.0 }, align: .Center, style: bs }) { mut v =>
+        v.on_click(move msg)
+        v.describe(if sel { ui.SELECTED | ui.SELECTABLE } else { ui.SELECTABLE }, label)
+        v.text("${key}_t", label, ts)
+    }
+}
+
+/// Git (§6, current folder only): flat branch switcher, quick actions and changed files. No outer box.
+priv fn draw_insp_git(st: AppState, p: Palette, bw: f32, mut v: ui.View<Msg>) {
+    let gs = st.git_info.summary
+    if !gs.is_repo { return }
+    let g = st.has_geist
+    draw_insp_section(mut v, "insp_git", "Git", st, p, bw)
+    let body = insp_body(mut v)
+    let hov = v.style(ui.Style { hover_bg: .Some(p.surface_hover), radius: R_SM, pad: ui.Insets.xy(SP_3, 0.0) })
+    let br_st = v.style(ui.Style { color: .Some(p.ink), font: ui_font(12.0, 1u8, g) })
+    let sub_st = v.style(ui.Style { color: .Some(p.ink_subtle), font: mono_font(11.0, false, st.has_geist_mono) })
+    let item_st = v.style(ui.Style { color: .Some(p.ink_muted), font: ui_font(12.0, 0u8, g) })
+    v.col("insp_git_b", ui.Box { w: .Fill, h: .Hug, gap: SP_2, style: body }) { mut v =>
+        v.row("insp_branch", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, gap: SP_3, align: .Center, style: hov }) { mut v =>
+            v.on_click(Msg.ToggleBranchPicker)
+            v.describe(ui.SELECTABLE, "Switch Branch")
+            v.system_symbol("insp_br_ico", "arrow.triangle.branch", 12.0, 11.5, 1u8, ui.IconTint.Color { color: p.ink_muted })
+            v.text("insp_br_name", truncate_label(gs.branch, 28u64), br_st)
+            if gs.ahead > 0u64 || gs.behind > 0u64 { v.text("insp_br_ab", "${gs.ahead}↑ ${gs.behind}↓", sub_st) }
+            v.spacer("insp_br_sp", .Fill, .Fixed { pt: 1.0 })
+            v.system_symbol("insp_br_chev", if st.branch_picker_open { "chevron.up" } else { "chevron.down" }, 10.0, 9.5, 1u8, ui.IconTint.Color { color: p.ink_subtle })
+        }
+        if st.branch_picker_open {
+            for i in 0u64..st.git_branches.len() {
+                let b = st.git_branches[i]
+                let is_cur = b == gs.branch
+                v.row("insp_brl_$i", ui.Box { w: .Fill, h: .Fixed { pt: 24.0 }, gap: SP_3, align: .Center, style: hov }) { mut v =>
+                    v.on_click(Msg.SwitchGitBranch { branch: b.clone() })
+                    v.describe(if is_cur { ui.SELECTED | ui.SELECTABLE } else { ui.SELECTABLE }, b)
+                    v.system_symbol("insp_brl_c_$i", if is_cur { "checkmark" } else { "circle" }, 10.0, 9.5, 1u8, ui.IconTint.Color { color: if is_cur { p.ink } else { ui.Color.clear() } })
+                    v.text("insp_brl_t_$i", truncate_label(b, 32u64), if is_cur { br_st } else { item_st })
+                }
+            }
+        }
+        v.row("insp_git_acts", ui.Box { w: .Fill, h: .Hug, gap: SP_2, align: .Center }) { mut v =>
+            insp_ghost_btn(mut v, "insp_git_nb", "+ Branch", st, p, Msg.OpenCreateBranchModal)
+            insp_ghost_btn(mut v, "insp_git_diff", "Diff", st, p, Msg.OpenGitDiff { staged: false, file_path: .None })
+            insp_ghost_btn(mut v, "insp_git_pull", "Pull", st, p, Msg.GitPull)
+            insp_ghost_btn(mut v, "insp_git_push", "Push", st, p, Msg.GitPush)
+        }
+        v.row("insp_git_stg", ui.Box { w: .Fill, h: .Hug, gap: SP_2, align: .Center }) { mut v =>
+            v.text("insp_git_sum", "${gs.staged_count} staged · ${gs.modified_count + gs.untracked_count} unstaged", sub_st)
+            v.spacer("insp_git_sum_sp", .Fill, .Fixed { pt: 1.0 })
+            insp_ghost_btn(mut v, "insp_git_sa", "Stage All", st, p, Msg.GitStageAll)
+            insp_ghost_btn(mut v, "insp_git_ua", "Unstage All", st, p, Msg.GitUnstageAll)
+        }
+        draw_insp_git_commit(st, p, bw, mut v)
+        let n = st.git_info.file_states.len()
+        let cap = if n > 20u64 { 20u64 } else { n }
+        for i in 0u64..cap {
+            let gf = st.git_info.file_states[i]
+            let badge_st = v.style(ui.Style { color: .Some(git_badge_color(p, gf.state)), font: mono_font(11.0, true, st.has_geist_mono) })
+            v.row("insp_gf_$i", ui.Box { w: .Fill, h: .Fixed { pt: 24.0 }, gap: SP_3, align: .Center }) { mut v =>
+                v.text_box("insp_gf_b_$i", git_badge_text(gf.state), .Fixed { pt: 12.0 }, .Hug, badge_st)
+                v.text_box("insp_gf_p_$i", fit_label(gf.path, insp_text_w(st) - 120.0, 12.0), .Fill, .Hug, item_st)
+                let tgl = if gf.staged { Msg.GitUnstagePath { path: gf.path.clone() } } else { Msg.GitStagePath { path: gf.path.clone() } }
+                insp_ghost_btn(mut v, "insp_gf_s_$i", if gf.staged { "−" } else { "+" }, st, p, tgl)
+                insp_ghost_btn(mut v, "insp_gf_d_$i", "Diff", st, p, Msg.OpenGitDiff { staged: gf.staged, file_path: .Some(gf.path.clone()) })
+            }
+            attach_hover_tip(mut v, "insp_gf_$i", gf.path)
+        }
+        if n > cap { v.text("insp_gf_more", "${n - cap} more changes", sub_st) }
+    }
+}
+
+/// Commit composer: flat message field, Amend pill and solid primary Commit button.
+priv fn draw_insp_git_commit(st: AppState, p: Palette, bw: f32, mut v: ui.View<Msg>) {
+    let g = st.has_geist
+    let gs = st.git_info.summary
+    let msg_st = v.style(ui.Style { bg: .Some(p.surface), border: .Some(p.border), border_w: bw, color: .Some(p.ink), radius: R_SM, pad: ui.Insets.xy(SP_4, 6.0), font: ui_font(12.0, 0u8, g) })
+    let tr = motion_tr(st.engine.config.view.reduced_motion, M_HOVER, true)
+    let cb_st = v.style(ui.Style { bg: .Some(p.accent), hover_bg: .Some(p.accent_hover), pressed_opacity: .Some(0.84), radius: R_SM, pad: ui.Insets.xy(SP_5, 0.0), transition: tr })
+    let cb_t = v.style(ui.Style { color: .Some(p.accent_ink), font: ui_font(12.0, 2u8, g) })
+    let label = if gs.staged_count > 0u64 { "Commit (${gs.staged_count})" } else { "Commit" }
+    v.text_field("insp_git_msg", "Commit message…", st.git_commit_field, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 32.0 }, style: msg_st }, |move c: ui.FieldChange| Msg.GitCommitFieldChanged { change: move c })
+    v.row("insp_git_cm", ui.Box { w: .Fill, h: .Hug, gap: SP_2, align: .Center }) { mut v =>
+        insp_pill(mut v, "insp_git_amend", "Amend", st.git_commit_amend, st, p, Msg.ToggleGitCommitAmend)
+        v.spacer("insp_git_cm_sp", .Fill, .Fixed { pt: 1.0 })
+        v.row("insp_git_commit", ui.Box { w: .Hug, h: .Fixed { pt: 26.0 }, align: .Center, style: cb_st }) { mut v =>
+            v.on_click(Msg.GitCommitSubmit)
+            v.describe(ui.SELECTABLE, label)
+            v.text("insp_git_commit_t", label, cb_t)
+        }
+    }
+}
+
+/// Activity (§6): actor/action/detail with absolute time; always ends with "Discovered".
+priv fn draw_insp_activity(st: AppState, p: Palette, bw: f32, discovered_ns: i64, mut v: ui.View<Msg>) {
+    let g = st.has_geist
+    draw_insp_section(mut v, "insp_act", "Activity", st, p, bw)
+    let body = insp_body(mut v)
+    let ev_st = v.style(ui.Style { color: .Some(p.ink), font: ui_font(12.0, 0u8, g) })
+    let tm_st = v.style(ui.Style { color: .Some(p.ink_subtle), font: ui_font(11.0, 0u8, g) })
+    let has_disc = false
+    for ev in st.preview_activity { if ev.action.starts_with("Discovered") { has_disc = true } }
+    v.col("insp_act_b", ui.Box { w: .Fill, h: .Hug, gap: SP_1, style: body }) { mut v =>
+        for i in 0u64..st.preview_activity.len() {
+            let ev = st.preview_activity[i]
+            let txt = if ev.detail.is_empty() { "${ev.actor} ${ev.action}" } else { "${ev.actor} ${ev.action} · ${ev.detail}" }
+            insp_activity_row(mut v, "insp_ev_$i", txt, insp_date(st, ev.ts_ns), ev_st, tm_st, st)
+        }
+        if !has_disc {
+            let when = if discovered_ns > 0i64 { insp_date(st, discovered_ns) } else { "" }
+            insp_activity_row(mut v, "insp_ev_disc", "Discovered by Vein", when, ev_st, tm_st, st)
+        }
+    }
+}
+
+priv fn insp_activity_row(mut v: ui.View<Msg>, key: str, txt: str, when: str, ev_st: ui.StyleId, tm_st: ui.StyleId, st: AppState) {
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 22.0 }, gap: SP_4, align: .Center }) { mut v =>
+        v.text_box("${key}_t", fit_label("• $txt", insp_text_w(st) - 96.0, 12.0), .Fill, .Hug, ev_st)
+        if !when.is_empty() { v.text("${key}_w", when, tm_st) }
+    }
+}

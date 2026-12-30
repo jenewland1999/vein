@@ -1,0 +1,934 @@
+namespace vein.core
+
+test "strict global view preferences never mutate per folder unless explicitly pinned" {
+    provide { std.sys.MemFs(), MacBridge.Memory } {
+        let cfg = default_config()
+        assert cfg.view.mode == ViewMode.Details
+        assert cfg.view.density == Density.Balanced
+
+        // Unpinned folder inherits global view prefs
+        let v1 = effective_view(cfg, "/Users/dev/project-a")
+        assert v1.mode == ViewMode.Details
+        assert v1.density == Density.Balanced
+        assert !is_folder_pinned(cfg, "/Users/dev/project-a")
+
+        // Changing global view updates every unpinned folder
+        cfg.view.mode = ViewMode.Grid
+        cfg.view.density = Density.Spacious
+        assert effective_view(cfg, "/Users/dev/project-a").mode == ViewMode.Grid
+        assert effective_view(cfg, "/Users/dev/project-b").density == Density.Spacious
+
+        // Explicit opt-in pin applies ONLY to that folder
+        let pin_prefs = ViewPrefs { mode: ViewMode.Details, density: Density.Compact, sort_by: SortBy.Modified, sort_dir: SortDir.Desc }
+        pin_folder_view(mut cfg, "/Users/dev/project-a", pin_prefs)
+        assert is_folder_pinned(cfg, "/Users/dev/project-a")
+        assert !is_folder_pinned(cfg, "/Users/dev/project-b")
+        assert effective_view(cfg, "/Users/dev/project-a").mode == ViewMode.Details
+        assert effective_view(cfg, "/Users/dev/project-a").density == Density.Compact
+        assert effective_view(cfg, "/Users/dev/project-b").mode == ViewMode.Grid
+
+        // TOML round-trip preserves view prefs, app rules, and pins
+        let encoded = encode_config_toml(cfg)
+        let decoded = try { decode_config_toml(encoded, default_config())? } catch { _ => { assert false; default_config() } }
+        assert decoded.view.mode == ViewMode.Grid
+        assert decoded.view.density == Density.Spacious
+        assert is_folder_pinned(decoded, "/Users/dev/project-a")
+        assert effective_view(decoded, "/Users/dev/project-a").density == Density.Compact
+        assert resolve_app_for_path(decoded, "/tmp/notes.md") == .Some("Visual Studio Code")
+
+        assert unpin_folder_view(mut cfg, "/Users/dev/project-a")
+        assert !is_folder_pinned(cfg, "/Users/dev/project-a")
+    }
+}
+
+test "directory listing, sorting, filtering, and preview extraction on MemFs" {
+    provide { std.sys.MemFs(), MacBridge.Memory } {
+        let ok = try {
+            std.sys.Fs.make_dir_all("/work/docs")?
+            std.sys.write_text("/work/README.md", "# Vein\n\n- Fast\n- Accessible\n")?
+            std.sys.write_text("/work/main.blood", "pub fn main() -> u8 { 0u8 }\n")?
+            std.sys.write_text("/work/.secret", "hidden\n")?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        assert ok
+
+        let prefs = ViewPrefs { show_hidden: false, folders_first: true }
+        let items = try { list_dir("/work", prefs, ["/work/main.blood"])? } catch { _ => [] }
+        assert items.len() == 3u64
+        // Folders first!
+        assert items[0].name == "docs" && items[0].is_dir
+        assert items[1].name == "main.blood" && items[1].is_cut && items[1].category == FileCategory.Code
+        assert items[2].name == "README.md" && items[2].category == FileCategory.Markdown
+
+        // Fuzzy filter + category chip
+        let q = SearchQuery { text: "rdm", category: .Some(FileCategory.Markdown) }
+        let hits = filter_entries(items.view_of(), q, 0i64)
+        assert hits.len() == 1u64
+        assert hits[0].entry.name == "README.md"
+
+        // Markdown preview parses headings and bullets
+        let prev = build_preview(items[2])
+        assert prev.kind == PreviewKind.Markdown
+        assert prev.lines.len() >= 3u64
+        assert prev.lines[0].is_heading && prev.lines[0].text == "Vein"
+    }
+}
+
+test "real Cut/Paste, collision safety, Bulk Rename with cycle swap, Trash, and atomic Undo" {
+    provide { std.sys.MemFs(), MacBridge.Memory } {
+        let setup_ok = try {
+            std.sys.Fs.make_dir_all("/src")?
+            std.sys.Fs.make_dir_all("/dst")?
+            std.sys.write_text("/src/My Draft 01.md", "one")?
+            std.sys.write_text("/src/My Draft 02.md", "two")?
+            std.sys.write_text("/dst/My Draft 01.md", "existing")?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        assert setup_ok
+
+        let journal = UndoJournal.new()
+
+        // Collision policy Fail refuses silent overwrite
+        let failed = try {
+            let _ = move_items(["/src/My Draft 01.md"], "/dst", CollisionPolicy.Fail, mut journal)?
+            false
+        } catch {
+            VeinError.AlreadyExists { .. } => true
+            _ => false
+        }
+        assert failed
+
+        // KeepBoth moves safely with unique name and records atomic undo
+        let moved = try {
+            move_items(["/src/My Draft 01.md"], "/dst", CollisionPolicy.KeepBoth, mut journal)?
+        } catch {
+            _ => []
+        }
+        assert moved.len() == 1u64
+        assert moved[0].dst == "/dst/My Draft 01 (2).md"
+        assert (try { std.sys.Fs.exists("/src/My Draft 01.md")? } catch { _ => true }) == false
+
+        // Undo restores the moved file cleanly
+        let undone_label = try { undo_last(mut journal)? } catch { _ => .None }
+        assert undone_label.is_some()
+        assert (try { std.sys.Fs.exists("/src/My Draft 01.md")? } catch { _ => false }) == true
+
+        // Deterministic Bulk Rename (kebab-case + numbering) preview + apply + single-step Undo
+        let spec = BulkRenameSpec {
+            find: "My "
+            replace: ""
+            case_mode: BulkCaseMode.Kebab
+            number_start: .Some(1u64)
+            number_pad: 2u64
+        }
+        let plan = plan_bulk_rename(["/src/My Draft 01.md", "/src/My Draft 02.md"], spec)
+        assert !plan.has_conflicts
+        assert plan.changed_count == 2u64
+        assert plan.steps[0].dst_name == "draft-01-01.md"
+        assert plan.steps[1].dst_name == "draft-02-02.md"
+
+        let applied = try { apply_bulk_rename(plan, mut journal)? } catch { _ => [] }
+        assert applied.len() == 2u64
+        assert (try { std.sys.Fs.exists("/src/draft-01-01.md")? } catch { _ => false })
+
+        let undo_bulk = try { undo_last(mut journal)? } catch { _ => .None }
+        assert undo_bulk.is_some()
+        assert (try { std.sys.Fs.exists("/src/My Draft 01.md")? } catch { _ => false })
+
+        // Trash routes through MacBridge and Undo restores from Trash
+        let trashed = try { trash_items(["/src/My Draft 02.md"], mut journal)? } catch { _ => [] }
+        assert trashed.len() == 1u64
+        assert (try { std.sys.Fs.exists("/src/My Draft 02.md")? } catch { _ => true }) == false
+        let undo_trash = try { undo_last(mut journal)? } catch { _ => .None }
+        assert undo_trash.is_some()
+        assert (try { std.sys.Fs.exists("/src/My Draft 02.md")? } catch { _ => false })
+    }
+}
+
+test "Git porcelain-v2 parsing extracts branch, ahead/behind, and file states" {
+    let sample = "# branch.oid 1234567890\n# branch.head main\n# branch.upstream origin/main\n# branch.ab +2 -1\n1 .M N... 100644 100644 100644 aaa bbb src/app.blood\n1 A. N... 000000 100644 100644 000 ccc docs/spec.md\n? scratch.txt\n"
+    let res = parse_porcelain_v2("/repo", sample)
+    assert res.summary.is_repo
+    assert res.summary.branch == "main"
+    assert res.summary.ahead == 2u64
+    assert res.summary.behind == 1u64
+    assert res.summary.modified_count == 1u64
+    assert res.summary.staged_count == 1u64
+    assert res.summary.untracked_count == 1u64
+    assert res.file_states.len() == 3u64
+}
+
+test "RPC dispatcher handles ls, mkdir, rename, undo, and ui state cleanly" {
+    provide { std.sys.MemFs(), std.sys.Env.Empty, std.sys.SystemProcess, MacBridge.Memory } {
+        let _ = try { std.sys.Fs.make_dir_all("/ws")? } catch { _ => () }
+        let eng = Engine.open_with_config("/ws/config.toml")
+
+        let mk = try {
+            dispatch_rpc(mut eng, "vein.mkdir", r#"{"parent":"/ws","name":"notes"}"#, 0i64)?
+        } catch { _ => "" }
+        assert mk.contains("/ws/notes")
+
+        let ls_json = try {
+            dispatch_rpc(mut eng, "vein.ls", r#"{"path":"/ws","include_git":false}"#, 0i64)?
+        } catch { _ => "" }
+        assert ls_json.contains("notes")
+
+        let undo_json = try {
+            dispatch_rpc(mut eng, "vein.undo", "{}", 0i64)?
+        } catch { _ => "" }
+        assert undo_json.contains("\"undone\":true")
+    }
+}
+
+test "Exact byte sizes, absolute timestamps, green U untracked badge, EXIF parsing, Markdown code lang, and new config fields" {
+    provide { std.sys.MemFs(), MacBridge.Memory } {
+        assert format_exact_bytes(0u64) == "0 bytes"
+        assert format_exact_bytes(1234567u64) == "1,234,567 bytes"
+        assert format_absolute_time(1700000000i64 * 1000000000i64).contains("2023-11-14")
+        assert git_badge(GitFileState.Untracked) == "U"
+
+        let exif = parse_image_metadata("Camera=Apple iPhone 16 Pro\nResolution=4032 × 3024\nAperture=f/1.78\n")
+        assert exif.len() == 3u64
+        assert exif[0].label == "Camera" && exif[0].value == "Apple iPhone 16 Pro"
+
+        // Markdown fenced code block captures language + generates structured synopsis
+        std.sys.Fs.make_dir_all("/mdtest")?
+        std.sys.write_text("/mdtest/guide.md", "# Guide\n\n```blood\npub fn hi() {}\n```\n")?
+        let items = try { list_dir("/mdtest", ViewPrefs {}, [])? } catch { _ => [] }
+        assert items.len() == 1u64
+        let doc = build_preview(items[0])
+        assert !doc.synopsis.is_empty()
+        let found_code_lang = false
+        for pl in doc.lines {
+            if pl.is_code_fence && pl.lang == "blood" { found_code_lang = true }
+        }
+        assert found_code_lang
+
+        // create_file & new_folder_with_selection + atomic Undo
+        let journal = UndoJournal.new()
+        let created_path = try { create_file("/mdtest", "todo.txt", mut journal)? } catch { _ => "" }
+        assert created_path == "/mdtest/todo.txt"
+        assert (try { std.sys.Fs.exists("/mdtest/todo.txt")? } catch { _ => false })
+
+        let folder_path = try { new_folder_with_selection("/mdtest", "bundle", ["/mdtest/todo.txt"], mut journal)? } catch { _ => "" }
+        assert folder_path == "/mdtest/bundle"
+        assert (try { std.sys.Fs.exists("/mdtest/bundle/todo.txt")? } catch { _ => false })
+
+        // New config fields TOML round-trip
+        let cfg = default_config()
+        cfg.privacy_mode = true
+        cfg.view.col_created = true
+        cfg.view.gallery_thumb_size = 240u64
+        cfg.view.scrollbar_mode = ScrollbarMode.Always
+        cfg.view.date_absolute = true
+        cfg.view.size_exact = true
+        let encoded = encode_config_toml(cfg)
+        let decoded = try { decode_config_toml(encoded, default_config())? } catch { _ => { assert false; default_config() } }
+        assert decoded.privacy_mode
+        assert decoded.view.col_created
+        assert decoded.view.gallery_thumb_size == 240u64
+        assert decoded.view.scrollbar_mode == ScrollbarMode.Always
+        assert decoded.view.date_absolute
+        assert decoded.view.size_exact
+    }
+}
+
+test "format_date handles all 6 DateFormats, ClockFormat 24h vs 12h, relative recent, and year omission" {
+    // Base day: 2023-11-14 00:00:00 UTC = 19675 * 86400s = 1699920000s
+    let day0_s = 1699920000i64
+    let ns_per_s = 1000000000i64
+    let now_ns = (day0_s + 15i64 * 3600i64 + 30i64 * 60i64) * ns_per_s // 2023-11-14 15:30
+    let today_ns = (day0_s + 14i64 * 3600i64 + 30i64 * 60i64) * ns_per_s // 2023-11-14 14:30 (1h ago)
+    let yesterday_ns = (day0_s - 86400i64 + 9i64 * 3600i64 + 5i64 * 60i64) * ns_per_s // 2023-11-13 09:05
+    let oct_ns = (day0_s - 30i64 * 86400i64 + 14i64 * 3600i64 + 5i64 * 60i64) * ns_per_s // 2023-10-15 14:05
+    let prev_year_ns = oct_ns - 365i64 * 86400i64 * ns_per_s // 2022-10-15 14:05
+
+    assert format_date(0i64, now_ns, DateFormat.ISO, ClockFormat.Hour24, true, DateContext.List) == "—"
+
+    // Relative mode
+    assert format_date(today_ns, now_ns, DateFormat.Relative, ClockFormat.Hour24, true, DateContext.List) == "1h ago"
+    assert format_date(yesterday_ns, now_ns, DateFormat.Relative, ClockFormat.Hour24, true, DateContext.List) == "Yesterday"
+    assert format_date(oct_ns, now_ns, DateFormat.Relative, ClockFormat.Hour24, true, DateContext.List) == "15 Oct"
+    assert format_date(oct_ns, now_ns, DateFormat.Relative, ClockFormat.Hour24, true, DateContext.Inspector) == "15 Oct 2023"
+    assert format_date(oct_ns, now_ns, DateFormat.Relative, ClockFormat.Hour24, true, DateContext.Tooltip) == "15 Oct 2023, 14:05"
+    assert format_date(prev_year_ns, now_ns, DateFormat.Relative, ClockFormat.Hour24, true, DateContext.List) == "15 Oct 2022"
+
+    // use_relative_recent: Today / Yesterday + Hour24 vs Hour12
+    assert format_date(today_ns, now_ns, DateFormat.MediumDMY, ClockFormat.Hour24, true, DateContext.List) == "Today, 14:30"
+    assert format_date(today_ns, now_ns, DateFormat.MediumDMY, ClockFormat.Hour12, true, DateContext.List) == "Today, 2:30 PM"
+    assert format_date(yesterday_ns, now_ns, DateFormat.MediumDMY, ClockFormat.Hour24, true, DateContext.List) == "Yesterday, 09:05"
+    assert format_date(yesterday_ns, now_ns, DateFormat.MediumDMY, ClockFormat.Hour12, true, DateContext.List) == "Yesterday, 9:05 AM"
+    assert format_date(today_ns, now_ns, DateFormat.MediumDMY, ClockFormat.Hour24, false, DateContext.List) == "14 Nov, 14:30"
+
+    // All 5 non-Relative DateFormat variants + List (current year omitted) vs Inspector (full year)
+    assert format_date(oct_ns, now_ns, DateFormat.MediumDMY, ClockFormat.Hour24, false, DateContext.List) == "15 Oct, 14:05"
+    assert format_date(oct_ns, now_ns, DateFormat.MediumDMY, ClockFormat.Hour24, false, DateContext.Inspector) == "15 Oct 2023, 14:05"
+    assert format_date(oct_ns, now_ns, DateFormat.MediumDMY, ClockFormat.Hour12, false, DateContext.Inspector) == "15 Oct 2023, 2:05 PM"
+    assert format_date(oct_ns, now_ns, DateFormat.MediumMDY, ClockFormat.Hour24, false, DateContext.List) == "Oct 15, 14:05"
+    assert format_date(oct_ns, now_ns, DateFormat.MediumMDY, ClockFormat.Hour24, false, DateContext.Inspector) == "Oct 15, 2023, 14:05"
+    assert format_date(oct_ns, now_ns, DateFormat.NumericDMY, ClockFormat.Hour24, false, DateContext.Inspector) == "15/10/2023, 14:05"
+    assert format_date(oct_ns, now_ns, DateFormat.NumericMDY, ClockFormat.Hour24, false, DateContext.Inspector) == "10/15/2023, 14:05"
+    assert format_date(oct_ns, now_ns, DateFormat.ISO, ClockFormat.Hour24, false, DateContext.Inspector) == "2023-10-15 14:05"
+    assert format_date(prev_year_ns, now_ns, DateFormat.MediumDMY, ClockFormat.Hour24, false, DateContext.List) == "15 Oct 2022, 14:05"
+}
+
+test "Encrypted Vault lifecycle: create, unlock, encrypt, display name, and decrypt exact bytes" {
+    provide { std.sys.Host } {
+        provide { std.sys.MemFs(), MacBridge.Memory } {
+            let key = try { create_vault("/vault", "Secrets", "hunter2!", 300u64, false)? } catch { _ => "" }
+            assert !key.is_empty()
+            assert is_vault_dir("/vault")
+            assert is_inside_vault("/vault/notes.txt.veinenc", ["/vault"]) == .Some("/vault")
+
+            let unlocked = try { unlock_vault_with_password("/vault", "hunter2!")? } catch { _ => "" }
+            assert unlocked == key
+
+            let bad_pw = try {
+                let _ = unlock_vault_with_password("/vault", "wrong-pass")?
+                false
+            } catch {
+                VeinError.PermissionDenied { .. } => true
+                _ => false
+            }
+            assert bad_pw
+
+            let setup_ok = try {
+                std.sys.Fs.make_dir_all("/vault_src")?
+                std.sys.Fs.make_dir_all("/vault_out")?
+                std.sys.write_text("/vault_src/secret.txt", "Top secret payload\nline 2\n")?
+                true
+            } catch { _ => false }
+            assert setup_ok
+
+            let enc_path = try {
+                encrypt_file_into_vault("/vault_src/secret.txt", "/vault", unlocked, false)?
+            } catch { _ => "" }
+            assert enc_path == "/vault/secret.txt.veinenc"
+            assert is_vault_encrypted_file(enc_path)
+            assert vault_display_name("secret.txt.veinenc") == "secret.txt"
+            assert vault_display_name("plain.txt") == "plain.txt"
+
+            let dec_path = try {
+                decrypt_vault_file(enc_path, "/vault_out/secret.txt", unlocked)?
+            } catch { _ => "" }
+            assert dec_path == "/vault_out/secret.txt"
+
+            let orig_bytes = try { std.sys.Fs.read("/vault_src/secret.txt")? } catch { _ => [] }
+            let dec_bytes = try { std.sys.Fs.read(dec_path)? } catch { _ => [] }
+            assert orig_bytes.len() > 0u64
+            assert dec_bytes == orig_bytes
+        }
+    }
+}
+
+test "Activity ledger records newest-first events and always ends with Discovered" {
+    provide { std.sys.Host } {
+        provide { std.sys.MemFs(), MacBridge.Memory } {
+            record_activity("/work/notes.md", "Created", "New file", 1000i64)
+            record_activity("/work/notes.md", "Renamed", "notes.md", 2000i64)
+            record_activity("/work/other.md", "Created", "Unrelated", 2500i64)
+
+            let events = load_activity_for_path("/work/notes.md", 500i64, 3000i64)
+            assert events.len() == 3u64
+            assert events[0].action == "Renamed" && events[0].ts_ns == 2000i64
+            assert events[1].action == "Created" && events[1].ts_ns == 1000i64
+            assert events[2].action == "Discovered" && events[2].ts_ns == 500i64
+
+            let unseen = load_activity_for_path("/work/unseen.txt", 777i64, 3000i64)
+            assert unseen.len() == 1u64
+            assert unseen[0].action == "Discovered" && unseen[0].ts_ns == 777i64
+        }
+    }
+}
+
+test "Folder appearance round-trip persists color, symbol, description, and generated flag" {
+    provide { std.sys.Host } {
+        provide { std.sys.MemFs(), MacBridge.Memory } {
+            let cfg = default_config()
+            let want = FolderAppearance {
+                color: 3u8
+                symbol: "star.fill"
+                description: "Core workspace"
+                generated: true
+            }
+            save_folder_appearance("/proj", want, mut cfg)
+            let got = load_folder_appearance("/proj", cfg)
+            assert got.color == 3u8
+            assert got.symbol == "star.fill"
+            assert got.description == "Core workspace"
+            assert got.generated
+        }
+    }
+}
+
+test "Config TOML round-trip preserves gallery, columns, date/clock, vault, appearance, and layout fields" {
+    provide { std.sys.Host } {
+        provide { std.sys.MemFs(), MacBridge.Memory } {
+            let cfg = default_config()
+            cfg.view.gallery_columns = 6u8
+            cfg.view.col_owner = true
+            cfg.view.col_permissions = true
+            cfg.view.date_format = DateFormat.ISO
+            cfg.view.clock_format = ClockFormat.Hour12
+            cfg.view.use_relative_recent = false
+            cfg.vault_auto_lock_mins = 30u64
+            cfg.vault_require_touch_id = false
+            cfg.vault_paths = ["/Users/dev/Vein Vault", "/Users/dev/Work Vault"]
+            cfg.folder_appearances = [
+                FolderAppearanceRecord {
+                    path: "/Users/dev/proj"
+                    color: 2u8
+                    symbol: "hammer.fill"
+                    description: "Build root"
+                    generated: false
+                }
+            ]
+            cfg.sidebar_width = 280u64
+            cfg.inspector_width = 360u64
+
+            let encoded = encode_config_toml(cfg)
+            let decoded = try { decode_config_toml(encoded, default_config())? } catch { _ => { assert false; default_config() } }
+
+            assert decoded.view.gallery_columns == 6u8
+            assert decoded.view.col_owner
+            assert decoded.view.col_permissions
+            assert decoded.view.date_format == DateFormat.ISO
+            assert decoded.view.clock_format == ClockFormat.Hour12
+            assert !decoded.view.use_relative_recent
+            assert decoded.vault_auto_lock_mins == 30u64
+            assert !decoded.vault_require_touch_id
+            assert decoded.vault_paths.len() == 2u64
+            assert decoded.vault_paths[0] == "/Users/dev/Vein Vault"
+            assert decoded.vault_paths[1] == "/Users/dev/Work Vault"
+            assert decoded.folder_appearances.len() == 1u64
+            assert decoded.folder_appearances[0].path == "/Users/dev/proj"
+            assert decoded.folder_appearances[0].color == 2u8
+            assert decoded.folder_appearances[0].symbol == "hammer.fill"
+            assert decoded.folder_appearances[0].description == "Build root"
+            assert decoded.sidebar_width == 280u64
+            assert decoded.inspector_width == 360u64
+        }
+    }
+}
+
+test "Permissions formatting across Human, Symbolic, Octal, and detail breakdown" {
+    assert format_permissions("-rw-r--r--", "644", false, PermissionFormat.Human) == "Read & Write"
+    assert format_permissions("-rw-r--r--", "644", false, PermissionFormat.Symbolic) == "-rw-r--r--"
+    assert format_permissions("-rw-r--r--", "644", false, PermissionFormat.Octal) == "644"
+
+    assert format_permissions("-rwxr-xr-x", "755", false, PermissionFormat.Human) == "Read & Write (Run)"
+    assert format_permissions("drwxr-xr-x", "755", true, PermissionFormat.Human) == "Read & Write"
+    assert format_permissions("drwxr-xr-x", "755", true, PermissionFormat.Symbolic) == "drwxr-xr-x"
+    assert format_permissions("drwxr-xr-x", "755", true, PermissionFormat.Octal) == "755"
+
+    assert format_permissions("-r--r--r--", "444", false, PermissionFormat.Human) == "Read Only"
+    assert format_permissions("-r--r--r--", "444", false, PermissionFormat.Octal) == "444"
+    assert format_permissions("-r--r--r--", "444", false, PermissionFormat.Symbolic) == "-r--r--r--"
+
+    assert format_permissions("----------", "000", false, PermissionFormat.Human) == "No Access"
+    assert format_permissions("----------", "000", false, PermissionFormat.Octal) == "000"
+    assert format_permissions("----------", "000", false, PermissionFormat.Symbolic) == "----------"
+
+    // Derives octal from symbolic rwx when octal string is empty
+    assert format_permissions("-rwxr-xr-x", "", false, PermissionFormat.Octal) == "755"
+
+    // Detail breakdown distinguishes dir vs file
+    let f_detail = format_permissions_detail("-rwxr-xr-x", "755", false)
+    assert f_detail == "Owner: Read & Write (Run) · Group: Read Only (Run) · Others: Read Only (Run) (755)"
+    let d_detail = format_permissions_detail("drwxr-xr-x", "755", true)
+    assert d_detail == "Owner: Read & Write · Group: Read Only · Others: Read Only (755)"
+    let p644_detail = format_permissions_detail("-rw-r--r--", "644", false)
+    assert p644_detail == "Owner: Read & Write · Group: Read Only · Others: Read Only (644)"
+}
+
+test "Default app rules precedence, mutations, and Wave 1 TOML round-trip" {
+    provide { std.sys.MemFs(), MacBridge.Memory } {
+        let cfg = default_config()
+        let target = "/tmp/readme.md"
+        let session: Map<str, str> = Map.new<str, str>()
+
+        // Baseline: extension rule applies
+        assert resolve_app_for_file(cfg, session, target) == .Some("Visual Studio Code")
+
+        // Session extension rule overrides config extension rule
+        session.insert("md", "Typora")
+        assert resolve_app_for_file(cfg, session, target) == .Some("Typora")
+
+        // Session per-file rule overrides session extension rule
+        session.insert(target.clone(), "TextEdit")
+        assert resolve_app_for_file(cfg, session, target) == .Some("TextEdit")
+
+        // Config per-file rule has highest precedence
+        set_file_app_rule(mut cfg, target, "Zed")
+        assert resolve_app_for_file(cfg, session, target) == .Some("Zed")
+
+        // Wave 1 TOML round-trip: permission_format, archive_default_action, show_hidden_vaults, [apps.files]
+        cfg.view.permission_format = PermissionFormat.Octal
+        cfg.archive_default_action = ArchiveDefaultAction.ExtractFolderKeep
+        cfg.show_hidden_vaults = true
+        let encoded = encode_config_toml(cfg)
+        assert encoded.contains("[apps.files]")
+        let decoded = try { decode_config_toml(encoded, default_config())? } catch { _ => { assert false; default_config() } }
+        assert decoded.view.permission_format == PermissionFormat.Octal
+        assert decoded.archive_default_action == ArchiveDefaultAction.ExtractFolderKeep
+        assert decoded.show_hidden_vaults
+        assert resolve_app_for_file(decoded, session, target) == .Some("Zed")
+
+        // Remove per-file rule -> falls back to session rule
+        remove_file_app_rule(mut decoded, target)
+        assert resolve_app_for_file(decoded, session, target) == .Some("TextEdit")
+
+        // Remove extension rule with empty session -> resolves to None
+        let empty_session: Map<str, str> = Map.new<str, str>()
+        remove_ext_app_rule(mut decoded, "md")
+        assert resolve_app_for_file(decoded, empty_session, target) == .None
+    }
+}
+
+test "Archive path detection, URI round-trip, and stem parsing" {
+    assert is_archive_path("/tmp/bundle.zip")
+    assert is_archive_path("/tmp/release.tar.gz")
+    assert is_archive_path("/tmp/backup.TAR.ZST")
+    assert !is_archive_path("/tmp/notes.md")
+
+    let uri = make_archive_uri("/tmp/release.tar.gz", "src/components")
+    assert is_virtual_archive_uri(uri)
+    let parsed = parse_archive_uri(uri)
+    match parsed {
+        .Some(au) => {
+            assert au.archive_path == "/tmp/release.tar.gz"
+            assert au.inner_dir == "src/components"
+        }
+        .None => assert false
+    }
+
+    let root_uri = make_archive_uri("/tmp/bundle.zip", "./")
+    match parse_archive_uri(root_uri) {
+        .Some(au) => {
+            assert au.archive_path == "/tmp/bundle.zip"
+            assert au.inner_dir == ""
+        }
+        .None => assert false
+    }
+    assert parse_archive_uri("/tmp/plain") == .None
+
+    assert archive_stem_name("/tmp/project.tar.gz") == "project"
+    assert archive_stem_name("/tmp/backup.tar.zst") == "backup"
+    assert archive_stem_name("/tmp/assets.zip") == "assets"
+}
+
+test "Git porcelain-v2 parses all file states including Clean, Staged, StagedModified, Ignored, and Conflict" {
+    let sample = "# branch.head main\n# branch.ab +1 -0\n1 .M N... 100644 100644 100644 aaa bbb src/mod.blood\n1 M. N... 100644 100644 100644 aaa bbb src/staged.blood\n1 MM N... 100644 100644 100644 aaa bbb src/both.blood\n1 A. N... 000000 100644 100644 000 ccc src/added.blood\n1 D. N... 100644 000000 000000 aaa 000 src/deleted.blood\n? src/untracked.txt\n! build/ignored.o\nu UU N... 100644 100644 100644 100644 aaa bbb ccc src/conflict.blood\n"
+    let res = parse_porcelain_v2("/repo", sample)
+    assert res.summary.is_repo
+    assert res.summary.branch == "main"
+    assert res.file_states.len() == 8u64
+
+    let found_mod = false
+    let found_staged = false
+    let found_staged_mod = false
+    let found_added = false
+    let found_deleted = false
+    let found_untracked = false
+    let found_ignored = false
+    let found_conflict = false
+    for fs in res.file_states {
+        if fs.path == "/repo/src/mod.blood" && fs.state == GitFileState.Modified && !fs.staged { found_mod = true }
+        if fs.path == "/repo/src/staged.blood" && fs.state == GitFileState.Staged && fs.staged { found_staged = true }
+        if fs.path == "/repo/src/both.blood" && fs.state == GitFileState.StagedModified && fs.staged { found_staged_mod = true }
+        if fs.path == "/repo/src/added.blood" && fs.state == GitFileState.Added && fs.staged { found_added = true }
+        if fs.path == "/repo/src/deleted.blood" && fs.state == GitFileState.Deleted && fs.staged { found_deleted = true }
+        if fs.path == "/repo/src/untracked.txt" && fs.state == GitFileState.Untracked && !fs.staged { found_untracked = true }
+        if fs.path == "/repo/build/ignored.o" && fs.state == GitFileState.Ignored && !fs.staged { found_ignored = true }
+        if fs.path == "/repo/src/conflict.blood" && fs.state == GitFileState.Conflict && !fs.staged { found_conflict = true }
+    }
+    assert found_mod
+    assert found_staged
+    assert found_staged_mod
+    assert found_added
+    assert found_deleted
+    assert found_untracked
+    assert found_ignored
+    assert found_conflict
+
+    // Untouched files stay Clean after annotation
+    let clean_entry = Entry {
+        name: "clean.blood"
+        path: "/repo/src/clean.blood"
+        is_dir: false
+        is_symlink: false
+        hidden: false
+        size: 10u64
+        modified_ns: 0i64
+        ext: "blood"
+        category: FileCategory.Code
+        git_state: GitFileState.Clean
+    }
+    let entries: Vec<Entry> = [clean_entry]
+    annotate_entries_with_git(mut entries, res)
+    assert entries[0].git_state == GitFileState.Clean
+}
+
+test "PQC Vault v2: password strength, ML-KEM-1024 manifest, hidden discovery, reauth settings, and encrypt/decrypt round-trip" {
+    // Password strength analysis
+    let weak = analyze_password_strength("1234")
+    assert weak.score <= 1u8
+    assert weak.label == "Very Weak" || weak.label == "Weak"
+
+    let strong = analyze_password_strength("correct-horse-battery-staple-9!")
+    assert strong.score >= 3u8
+    assert strong.label == "Strong" || strong.label == "Very Strong"
+
+    provide { std.sys.Host } {
+        provide { std.sys.MemFs(), std.sys.Env.Empty, MacBridge.Memory } {
+            let vpath = "/hidden-pqc-vault"
+            let key = try {
+                create_vault(vpath, "Quantum Vault", "correct-horse-battery-staple-9!", 0u64, true)?
+            } catch { _ => "" }
+            assert !key.is_empty()
+
+            let manifest = try {
+                read_vault_manifest(vpath)?
+            } catch { _ => VaultManifest { name: "", salt_hex: "", verifier_hex: "" } }
+            assert manifest.version == 2u64
+            assert manifest.pqc_algorithm.contains("ML-KEM-1024")
+            assert !manifest.pqc_ek_hex.is_empty()
+            assert !manifest.pqc_ct_hex.is_empty()
+            assert !manifest.pqc_dk_wrapped_hex.is_empty()
+            assert manifest.reauth_timeout_secs == 0u64
+            assert manifest.hidden
+
+            // Hidden vault is omitted when show_hidden_vaults == false and shown when true
+            let cfg = default_config()
+            cfg.vault_paths = [vpath.clone()]
+            cfg.show_hidden_vaults = false
+            let places_hidden = discover_places(cfg)
+            let seen_hidden = false
+            for p in places_hidden {
+                if p.path == vpath { seen_hidden = true }
+            }
+            assert !seen_hidden
+
+            cfg.show_hidden_vaults = true
+            let places_shown = discover_places(cfg)
+            let seen_shown = false
+            for p in places_shown {
+                if p.path == vpath { seen_shown = true }
+            }
+            assert seen_shown
+
+            // Unlock succeeds on right password and fails on wrong password
+            let unlocked = try {
+                unlock_vault_with_password(vpath, "correct-horse-battery-staple-9!")?
+            } catch { _ => "" }
+            assert unlocked == key
+
+            let wrong_failed = try {
+                let _ = unlock_vault_with_password(vpath, "not-the-password")?
+                false
+            } catch {
+                VeinError.PermissionDenied { .. } => true
+                _ => false
+            }
+            assert wrong_failed
+
+            // update_vault_settings persists new timeout and hidden flag
+            let upd_ok = try {
+                update_vault_settings(vpath, 900u64, false)?
+                true
+            } catch { _ => false }
+            assert upd_ok
+            let updated = try {
+                read_vault_manifest(vpath)?
+            } catch { _ => VaultManifest { name: "", salt_hex: "", verifier_hex: "" } }
+            assert updated.reauth_timeout_secs == 900u64
+            assert !updated.hidden
+
+            // Encrypt & decrypt file round-trip inside v2 vault
+            let prep_ok = try {
+                std.sys.Fs.make_dir_all("/pqc_in")?
+                std.sys.Fs.make_dir_all("/pqc_out")?
+                std.sys.write_text("/pqc_in/keys.txt", "ML-KEM-1024 round-trip payload")?
+                true
+            } catch { _ => false }
+            assert prep_ok
+
+            let enc_path = try {
+                encrypt_file_into_vault("/pqc_in/keys.txt", vpath, unlocked, false)?
+            } catch { _ => "" }
+            assert enc_path == "/hidden-pqc-vault/keys.txt.veinenc"
+
+            let dec_path = try {
+                decrypt_vault_file(enc_path, "/pqc_out/keys.txt", unlocked)?
+            } catch { _ => "" }
+            assert dec_path == "/pqc_out/keys.txt"
+
+            let orig = try { std.sys.Fs.read("/pqc_in/keys.txt")? } catch { _ => [] }
+            let roundtrip = try { std.sys.Fs.read(dec_path)? } catch { _ => [] }
+            assert orig.len() > 0u64
+            assert roundtrip == orig
+        }
+    }
+}
+
+priv fn make_test_entry(name: str, path: str, is_dir: bool, ext: str) -> Entry {
+    Entry {
+        name: name.clone()
+        path: path.clone()
+        is_dir
+        is_symlink: false
+        hidden: name.starts_with(".")
+        size: 0u64
+        modified_ns: 0i64
+        permissions: if is_dir { "drwxr-xr-x" } else { "-rw-r--r--" }
+        ext: ext.clone()
+        category: classify_ext(is_dir, ext)
+    }
+}
+
+test "T14.1 archive breadcrumbs emit parent filesystem crumbs, archive root, and inner folders" {
+    let crumbs = breadcrumbs("vein://archive//Users/joe/Downloads/release.zip::src/ui")
+    assert crumbs.len() == 7u64
+    assert crumbs[0].label == "/"
+    assert crumbs[0].path == "/"
+    assert crumbs[1].label == "Users"
+    assert crumbs[1].path == "/Users"
+    assert crumbs[2].label == "joe"
+    assert crumbs[2].path == "/Users/joe"
+    assert crumbs[3].label == "Downloads"
+    assert crumbs[3].path == "/Users/joe/Downloads"
+    assert crumbs[4].label == "release.zip"
+    assert crumbs[4].path == "vein://archive//Users/joe/Downloads/release.zip::"
+    assert crumbs[5].label == "src"
+    assert crumbs[5].path == "vein://archive//Users/joe/Downloads/release.zip::src"
+    assert crumbs[6].label == "ui"
+    assert crumbs[6].path == "vein://archive//Users/joe/Downloads/release.zip::src/ui"
+}
+
+test "T14.2 binary preview guard, plaintext vs code classification, and zero fake alt-text copy" {
+    let bin_exts = ["dylib", "o", "bin", "dmg", "exe", "wasm"]
+    for ext in bin_exts {
+        let e = make_test_entry("file.$ext", "/file.$ext", false, ext)
+        assert !is_previewable(e)
+    }
+    assert is_previewable(make_test_entry("docs", "/docs", true, ""))
+    let ok_exts = ["zip", "pdf", "eml", "docx", "xlsx", "pptx", "avif", "jxl", "mkv", "txt", "blood"]
+    for ext in ok_exts {
+        let e = make_test_entry("item.$ext", "/item.$ext", false, ext)
+        assert is_previewable(e)
+    }
+
+    provide { std.sys.MemFs() } {
+        let wrote = try {
+            std.sys.write_text("/notes.txt", "fn main() { let x = 42 }")?
+            std.sys.write_text("/photo.png", "PNG")?
+            true
+        } catch { _ => false }
+        assert wrote
+
+        let txt_doc = build_preview(make_test_entry("notes.txt", "/notes.txt", false, "txt"))
+        assert txt_doc.kind == PreviewKind.PlainText
+        assert txt_doc.language == "text"
+
+        let img_doc = build_preview(make_test_entry("photo.png", "/photo.png", false, "png"))
+        assert img_doc.kind == PreviewKind.Image
+        let syn_low = ascii_lower(img_doc.synopsis)
+        assert !syn_low.contains("alt text")
+        assert !syn_low.contains("generate")
+    }
+}
+
+test "T14.3 EML parser handles folded headers, multipart, quoted-printable, base64, HTML strip, and attachments" {
+    let raw_mp = "From: Alice <alice@example.com>\r\nTo: Bob <bob@example.com>\r\nCc: Carol <carol@example.com>\r\nSubject: Quarterly\r\n  Report\r\nContent-Type: multipart/mixed; boundary=\"bnd42\"\r\n\r\n--bnd42\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nHello=20Bob, score=3D100%\r\nline=\r\ncontinued\r\n--bnd42\r\nContent-Type: application/pdf; name=\"report.pdf\"\r\nContent-Disposition: attachment; filename=\"report.pdf\"\r\nContent-Transfer-Encoding: base64\r\n\r\nJVBERi0xLjQK\r\n--bnd42--\r\n"
+    let mail = parse_eml_text(raw_mp)
+    assert mail.from == "Alice <alice@example.com>"
+    assert mail.to == "Bob <bob@example.com>"
+    assert mail.cc == "Carol <carol@example.com>"
+    assert mail.subject == "Quarterly Report"
+    assert mail.body.contains("Hello Bob, score=100%")
+    assert mail.body.contains("linecontinued")
+    assert mail.attachments.len() == 1u64
+    assert mail.attachments[0] == "report.pdf"
+
+    // "<style>body{color:red}</style><p>Hello <b>World</b></p>" in base64
+    let raw_html = "From: news@example.com\nSubject: Update\nContent-Type: text/html; charset=utf-8\nContent-Transfer-Encoding: base64\n\nPHN0eWxlPmJvZHl7Y29sb3I6cmVkfTwvc3R5bGU+PHA+SGVsbG8gPGI+V29ybGQ8L2I+PC9wPg==\n"
+    let html_mail = parse_eml_text(raw_html)
+    assert html_mail.subject == "Update"
+    assert html_mail.body.contains("Hello World")
+    assert !html_mail.body.contains("color:red")
+    assert !html_mail.body.contains("<p>")
+    assert !html_mail.body.contains("<b>")
+}
+
+test "T14.4 Office XML parsers extract docx paragraphs, xlsx shared strings & rows, and pptx slide runs" {
+    let docx_xml = "<w:document><w:body><w:p><w:r><w:t>Hello &amp; Welcome</w:t></w:r></w:p><w:p><w:r><w:t>Value &lt; 10</w:t></w:r></w:p></w:body></w:document>"
+    let paras = parse_docx_xml(docx_xml)
+    assert paras.len() == 2u64
+    assert paras[0] == "Hello & Welcome"
+    assert paras[1] == "Value < 10"
+
+    let shared_xml = "<sst><si><t>Item &amp; Name</t></si><si><t>Qty</t></si></sst>"
+    let sheet_xml = "<worksheet><sheetData><row r=\"1\"><c r=\"A1\" t=\"s\"><v>0</v></c><c r=\"B1\" t=\"s\"><v>1</v></c></row><row r=\"2\"><c r=\"A2\" t=\"inlineStr\"><is><t>A &lt; B</t></is></c><c r=\"B2\"><v>42</v></c></row></sheetData></worksheet>"
+    let rows = parse_xlsx_xml(shared_xml, sheet_xml)
+    assert rows.len() == 2u64
+    assert rows[0][0] == "Item & Name"
+    assert rows[0][1] == "Qty"
+    assert rows[1][0] == "A < B"
+    assert rows[1][1] == "42"
+
+    let slide_xml = "<p:sld><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Slide Title &amp; Intro</a:t></a:r></a:p><a:p><a:r><a:t>Check x &lt; y</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>"
+    let slide_txt = parse_pptx_slide_xml(slide_xml)
+    assert slide_txt.contains("Slide Title & Intro")
+    assert slide_txt.contains("Check x < y")
+}
+
+test "T14.5 Custom theme loader skips malformed JSON and config TOML roundtrips theme_preset & icon_theme" {
+    assert parse_hex_rgb("#1e1e2e") == .Some((30u8, 30u8, 46u8))
+    assert parse_hex_rgb("bad") == .None
+    assert builtin_theme_presets().len() >= 12u64
+    let badge = file_icon_badge(false, "blood", FileCategory.Code)
+    assert badge.badge == "BLD"
+
+    provide { std.sys.MemFs(), std.sys.Env.Empty, MacBridge.Memory } {
+        let cfg = default_config()
+        cfg.theme_preset = "catppuccin_mocha"
+        cfg.view.icon_theme = IconTheme.BrandBadges
+        let toml = encode_config_toml(cfg)
+        let decoded = try { decode_config_toml(toml, default_config())? } catch { _ => default_config() }
+        assert decoded.theme_preset == "catppuccin_mocha"
+        assert decoded.view.icon_theme == IconTheme.BrandBadges
+
+        let tdir = custom_themes_dir()
+        let valid_json = "{\"id\":\"my_ocean\",\"name\":\"My Ocean\",\"bg\":\"#0a192f\",\"sidebar_bg\":\"#0d1b2a\",\"titlebar_bg\":\"#0b1526\",\"panel_bg\":\"#112240\",\"panel_elevated\":\"#172a45\",\"hover_bg\":\"#1d3557\",\"selected_bg\":\"#233554\",\"accent\":\"#64ffda\",\"accent_soft\":\"#173a42\",\"text_primary\":\"#ccd6f6\",\"text_secondary\":\"#8892b0\",\"text_muted\":\"#606f8c\",\"border\":\"#233554\",\"border_strong\":\"#334e70\"}"
+        let wrote = try {
+            std.sys.Fs.make_dir_all(tdir)?
+            std.sys.write_text(std.path.join(tdir, "ocean.json"), valid_json)?
+            std.sys.write_text(std.path.join(tdir, "broken.json"), "{ not valid json")?
+            true
+        } catch { _ => false }
+        assert wrote
+
+        let loaded = load_custom_themes()
+        assert loaded.len() == 1u64
+        assert loaded[0].id == "my_ocean"
+        assert loaded[0].name == "My Ocean"
+    }
+}
+
+test "T14.6 Templated file creation, shortcut validation, and permanent delete safety" {
+    provide { std.sys.MemFs(), std.sys.SystemProcess, MacBridge.Memory } {
+        let setup = try {
+            std.sys.Fs.make_dir_all("/proj/nested")?
+            std.sys.write_text("/proj/target.txt", "hello")?
+            std.sys.write_text("/proj/nested/inner.txt", "bye")?
+            true
+        } catch { _ => false }
+        assert setup
+
+        let md_path = try { create_templated_file("/proj", "readme", "md")? } catch { _ => "" }
+        assert md_path == "/proj/readme.md"
+        let md_text = try { std.sys.Fs.read_text(md_path)? } catch { _ => "" }
+        assert md_text.contains("# readme")
+
+        let missing_failed = try {
+            let _ = create_shortcut("/proj", "bad_link", "/proj/does_not_exist.txt")?
+            false
+        } catch {
+            VeinError.NotFound { .. } => true
+            _ => false
+        }
+        assert missing_failed
+
+        let link_path = try { create_shortcut("/proj", "good_link", "/proj/target.txt")? } catch { _ => "" }
+        assert link_path == "/proj/good_link"
+        let saw_symlink = false
+        for ev in MacBridge.MemoryCtrl.events() {
+            if ev.kind == "symlink" && ev.arg1 == "/proj/good_link" && ev.arg2 == "/proj/target.txt" {
+                saw_symlink = true
+            }
+        }
+        assert saw_symlink
+
+        let refuse_root = try {
+            let _ = permanent_delete_items(["/"])?
+            false
+        } catch {
+            VeinError.InvalidInput { .. } => true
+            _ => false
+        }
+        assert refuse_root
+
+        let refuse_empty = try {
+            let _ = permanent_delete_items([""])?
+            false
+        } catch {
+            VeinError.InvalidInput { .. } => true
+            _ => false
+        }
+        assert refuse_empty
+
+        let deleted = try { permanent_delete_items(["/proj/target.txt", "/proj/nested"])? } catch { _ => [] }
+        assert deleted.len() == 2u64
+        let target_exists = try { std.sys.Fs.exists("/proj/target.txt")? } catch { _ => true }
+        let nested_exists = try { std.sys.Fs.exists("/proj/nested")? } catch { _ => true }
+        assert !target_exists
+        assert !nested_exists
+    }
+}
+
+test "T14.7 Real encrypted ZIP detection and ARCHIVE_PASSWORD_REQUIRED sentinel" {
+    provide { std.sys.Host, MacBridge.Memory } {
+        let base = "/tmp/vein_t14_enc_zip"
+        let _ = try { std.sys.Fs.remove_tree(base)? } catch { _ => () }
+        let ok_setup = try {
+            std.sys.Fs.make_dir_all(base)?
+            std.sys.Fs.make_dir_all("$base/out")?
+            std.sys.write_text("$base/secret.txt", "top-secret-vein-payload")?
+            true
+        } catch { _ => false }
+        assert ok_setup
+
+        let opts = ArchiveCreateOptions {
+            name: "sec"
+            format: ArchiveFormat.Zip
+            encrypt: true
+            password: "vein-secret-42"
+        }
+        let zip_path = try {
+            create_archive_with_options(["$base/secret.txt"], base, opts)?
+        } catch { _ => "" }
+        assert !zip_path.is_empty()
+        assert is_archive_encrypted(zip_path)
+
+        let empty_pw_err = try {
+            let _ = extract_single_archive_entry_with_password(zip_path, "secret.txt", "$base/out", "")?
+            false
+        } catch {
+            VeinError.PermissionDenied { path } => path == "ARCHIVE_PASSWORD_REQUIRED"
+            _ => false
+        }
+        assert empty_pw_err
+
+        let wrong_pw_err = try {
+            let _ = extract_single_archive_entry_with_password(zip_path, "secret.txt", "$base/out", "wrong")?
+            false
+        } catch {
+            VeinError.PermissionDenied { path } => path == "ARCHIVE_PASSWORD_REQUIRED"
+            _ => false
+        }
+        assert wrong_pw_err
+
+        let extracted = try {
+            extract_single_archive_entry_with_password(zip_path, "secret.txt", "$base/out", "vein-secret-42")?
+        } catch { _ => "" }
+        assert !extracted.is_empty()
+        let content = try { std.sys.Fs.read_text(extracted)? } catch { _ => "" }
+        assert content == "top-secret-vein-payload"
+
+        let _ = try { std.sys.Fs.remove_tree(base)? } catch { _ => () }
+    }
+}

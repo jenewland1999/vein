@@ -1,0 +1,516 @@
+namespace vein.core
+
+// Media metadata inspection (`ffprobe`), smart video/audio/image transformations (`ffmpeg`/`sips`),
+// JSON/YAML collapsible section parsing, bracket matching, and lightweight token completion.
+
+@derive(Eq, Show, std.Json)
+pub struct MediaMeta {
+    width: u64 = 0u64
+    height: u64 = 0u64
+    duration_sec: u64 = 0u64
+    video_codec: str = ""
+    audio_codec: str = ""
+    bitrate_kbps: u64 = 0u64
+    summary: str = ""
+}
+
+@derive(Eq, Show, std.Json)
+pub struct FoldSection {
+    start_line: u64
+    end_line: u64
+    depth: u64
+    label: str
+    child_count: u64
+}
+
+pub fn format_duration(secs: u64) -> str {
+    let h = secs / 3600u64
+    let m = (secs % 3600u64) / 60u64
+    let s = secs % 60u64
+    let ms = if m < 10u64 { "0$m" } else { "$m" }
+    let ss = if s < 10u64 { "0$s" } else { "$s" }
+    if h > 0u64 { "$h:$ms:$ss" } else { "$m:$ss" }
+}
+
+priv fn find_tool_bin(name: str) -> str needs { std.sys.Fs } {
+    let brew = "/opt/homebrew/bin/$name"
+    let has_brew = try { std.sys.Fs.exists(brew)? } catch { std.sys.IoError { .. } => false }
+    if has_brew { return brew }
+    let usr_local = "/usr/local/bin/$name"
+    let has_ul = try { std.sys.Fs.exists(usr_local)? } catch { std.sys.IoError { .. } => false }
+    if has_ul { return usr_local }
+    name.clone()
+}
+
+/// Probes video/audio metadata using `ffprobe` (works natively on .mkv, .mp4, .mov, .webm, .flac, .mp3, etc.).
+pub fn probe_media(path: str) -> Option<MediaMeta> needs { std.sys.Fs, std.sys.Process } {
+    let bin = find_tool_bin("ffprobe")
+    let cmd = std.sys.command(bin)
+    std.sys.arg(mut cmd, "-v")
+    std.sys.arg(mut cmd, "error")
+    std.sys.arg(mut cmd, "-show_entries")
+    std.sys.arg(mut cmd, "format=duration,bit_rate:stream=codec_type,codec_name,width,height")
+    std.sys.arg(mut cmd, "-of")
+    std.sys.arg(mut cmd, "default=noprint_wrappers=1")
+    std.sys.arg(mut cmd, path)
+    std.sys.timeout(mut cmd, 1500000000u64)
+
+    let out = try {
+        std.sys.Process.run(cmd)?
+    } catch {
+        std.sys.IoError { .. } => return .None
+        std.sys.Nonzero { .. } => return .None
+    }
+
+    let meta = MediaMeta {}
+    let cur_type = ""
+    for line in out.stdout.lines() {
+        let t = line.trim()
+        if t.starts_with("codec_type=") {
+            let v: view str = t[11u64..t.len()]
+            cur_type = v.to_owned()
+        } else if t.starts_with("codec_name=") {
+            let v: view str = t[11u64..t.len()]
+            if cur_type == "video" && meta.video_codec.is_empty() {
+                meta.video_codec = ascii_upper(v.to_owned())
+            } else if cur_type == "audio" && meta.audio_codec.is_empty() {
+                meta.audio_codec = ascii_upper(v.to_owned())
+            }
+        } else if t.starts_with("width=") && meta.width == 0u64 {
+            let v: view str = t[6u64..t.len()]
+            meta.width = std.num.parse_u64(v.to_owned()) ?? 0u64
+        } else if t.starts_with("height=") && meta.height == 0u64 {
+            let v: view str = t[7u64..t.len()]
+            meta.height = std.num.parse_u64(v.to_owned()) ?? 0u64
+        } else if t.starts_with("duration=") {
+            let v: view str = t[9u64..t.len()]
+            let s = v.to_owned()
+            let dot_parts = s.split(".")
+            if !dot_parts.is_empty() {
+                meta.duration_sec = std.num.parse_u64(dot_parts[0]) ?? 0u64
+            }
+        } else if t.starts_with("bit_rate=") {
+            let v: view str = t[9u64..t.len()]
+            let bps = std.num.parse_u64(v.to_owned()) ?? 0u64
+            meta.bitrate_kbps = bps / 1000u64
+        }
+    }
+
+    let parts: Vec<str> = []
+    if meta.width > 0u64 && meta.height > 0u64 { parts.push("${meta.width}×${meta.height}") }
+    if meta.duration_sec > 0u64 { parts.push(format_duration(meta.duration_sec)) }
+    if !meta.video_codec.is_empty() { parts.push(meta.video_codec.clone()) }
+    if !meta.audio_codec.is_empty() { parts.push(meta.audio_codec.clone()) }
+    if meta.bitrate_kbps > 0u64 { parts.push("${meta.bitrate_kbps} kbps") }
+    meta.summary = std.text.join(parts, " • ")
+    .Some(move meta)
+}
+
+priv fn stem_of_path(path: str) -> str {
+    let dir = parent_dir(path) ?? "/"
+    let name = leaf_name(path)
+    let ext = extract_ext(name)
+    let stem = if ext.is_empty() {
+        name
+    } else {
+        let cut = name.len() - ext.len() - 1u64
+        let v: view str = name[0u64..cut]
+        v.to_owned()
+    }
+    std.path.join(dir, stem)
+}
+
+/// Converts video (.mkv, .mov, .webm, etc.) to universally playable H.264/AAC .mp4 via `ffmpeg`.
+pub fn convert_video_to_mp4(src: str) -> str needs { std.sys.Fs, std.sys.Process } fails { VeinError } {
+    let dst = make_unique_path("${stem_of_path(src)}.mp4")?
+    let bin = find_tool_bin("ffmpeg")
+    let cmd = std.sys.command(bin)
+    std.sys.arg(mut cmd, "-y")
+    std.sys.arg(mut cmd, "-i")
+    std.sys.arg(mut cmd, src)
+    std.sys.arg(mut cmd, "-c:v")
+    std.sys.arg(mut cmd, "libx264")
+    std.sys.arg(mut cmd, "-preset")
+    std.sys.arg(mut cmd, "veryfast")
+    std.sys.arg(mut cmd, "-crf")
+    std.sys.arg(mut cmd, "22")
+    std.sys.arg(mut cmd, "-c:a")
+    std.sys.arg(mut cmd, "aac")
+    std.sys.arg(mut cmd, "-movflags")
+    std.sys.arg(mut cmd, "+faststart")
+    std.sys.arg(mut cmd, dst)
+    std.sys.timeout(mut cmd, 60000000000u64)
+    try {
+        let _ = std.sys.Process.run(cmd)?
+    } catch {
+        std.sys.IoError { .. } => fail VeinError.Unsupported { detail: "ffmpeg not found — install with `brew install ffmpeg`" }
+        std.sys.Nonzero { .. } => fail VeinError.Io { detail: "ffmpeg conversion failed" }
+    }
+    dst
+}
+
+/// Compresses video for sharing ("discord" = 720p CRF 28, "web" = 1080p CRF 24).
+pub fn compress_video_for_share(src: str, preset: str) -> str needs { std.sys.Fs, std.sys.Process } fails { VeinError } {
+    let suffix = if preset == "discord" { "-discord.mp4" } else { "-compressed.mp4" }
+    let dst = make_unique_path("${stem_of_path(src)}$suffix")?
+    let crf = if preset == "discord" { "28" } else { "24" }
+    let scale = if preset == "discord" { "scale=-2:'min(720,ih)'" } else { "scale=-2:'min(1080,ih)'" }
+    let bin = find_tool_bin("ffmpeg")
+    let cmd = std.sys.command(bin)
+    std.sys.arg(mut cmd, "-y")
+    std.sys.arg(mut cmd, "-i")
+    std.sys.arg(mut cmd, src)
+    std.sys.arg(mut cmd, "-vf")
+    std.sys.arg(mut cmd, scale)
+    std.sys.arg(mut cmd, "-c:v")
+    std.sys.arg(mut cmd, "libx264")
+    std.sys.arg(mut cmd, "-preset")
+    std.sys.arg(mut cmd, "fast")
+    std.sys.arg(mut cmd, "-crf")
+    std.sys.arg(mut cmd, crf)
+    std.sys.arg(mut cmd, "-c:a")
+    std.sys.arg(mut cmd, "aac")
+    std.sys.arg(mut cmd, "-b:a")
+    std.sys.arg(mut cmd, "128k")
+    std.sys.arg(mut cmd, "-movflags")
+    std.sys.arg(mut cmd, "+faststart")
+    std.sys.arg(mut cmd, dst)
+    std.sys.timeout(mut cmd, 60000000000u64)
+    try {
+        let _ = std.sys.Process.run(cmd)?
+    } catch {
+        std.sys.IoError { .. } => fail VeinError.Unsupported { detail: "ffmpeg not found — install with `brew install ffmpeg`" }
+        std.sys.Nonzero { .. } => fail VeinError.Io { detail: "ffmpeg compression failed" }
+    }
+    dst
+}
+
+/// Extracts audio track from any video (.mkv, .mp4, .mov, .webm) to .m4a.
+pub fn extract_audio_m4a(src: str) -> str needs { std.sys.Fs, std.sys.Process } fails { VeinError } {
+    let dst = make_unique_path("${stem_of_path(src)}.m4a")?
+    let bin = find_tool_bin("ffmpeg")
+    let cmd = std.sys.command(bin)
+    std.sys.arg(mut cmd, "-y")
+    std.sys.arg(mut cmd, "-i")
+    std.sys.arg(mut cmd, src)
+    std.sys.arg(mut cmd, "-vn")
+    std.sys.arg(mut cmd, "-c:a")
+    std.sys.arg(mut cmd, "aac")
+    std.sys.arg(mut cmd, "-b:a")
+    std.sys.arg(mut cmd, "192k")
+    std.sys.arg(mut cmd, dst)
+    std.sys.timeout(mut cmd, 30000000000u64)
+    try {
+        let _ = std.sys.Process.run(cmd)?
+    } catch {
+        std.sys.IoError { .. } => fail VeinError.Unsupported { detail: "ffmpeg not found — install with `brew install ffmpeg`" }
+        std.sys.Nonzero { .. } => fail VeinError.Io { detail: "ffmpeg audio extraction failed" }
+    }
+    dst
+}
+
+/// Converts an image to PNG/JPG/WebP/HEIC/TIFF/GIF/BMP using `cwebp`, `ffmpeg`, or macOS `sips`.
+pub fn convert_image_format(src: str, target_ext: str) -> str needs { std.sys.Fs, std.sys.Process } fails { VeinError } {
+    let ext = ascii_lower(target_ext)
+    let norm_ext = if ext == "jpeg" { "jpg" } else { ext }
+    let dst = make_unique_path("${stem_of_path(src)}.$norm_ext")?
+    if norm_ext == "webp" {
+        // Prefer native `cwebp` when installed (fast, handles PNG alpha cleanly), fall back to `ffmpeg -c:v libwebp`
+        let cwebp = find_tool_bin("cwebp")
+        let has_cwebp = try { std.sys.Fs.exists(cwebp)? } catch { std.sys.IoError { .. } => false }
+        if has_cwebp {
+            let cmd = std.sys.command(cwebp)
+            std.sys.arg(mut cmd, "-q")
+            std.sys.arg(mut cmd, "85")
+            std.sys.arg(mut cmd, src)
+            std.sys.arg(mut cmd, "-o")
+            std.sys.arg(mut cmd, dst)
+            std.sys.timeout(mut cmd, 20000000000u64)
+            let ok = try {
+                let _ = std.sys.Process.run(cmd)?
+                true
+            } catch {
+                _ => false
+            }
+            if ok { return dst }
+        }
+        let bin = find_tool_bin("ffmpeg")
+        let cmd = std.sys.command(bin)
+        std.sys.arg(mut cmd, "-y")
+        std.sys.arg(mut cmd, "-i")
+        std.sys.arg(mut cmd, src)
+        std.sys.arg(mut cmd, "-c:v")
+        std.sys.arg(mut cmd, "libwebp")
+        std.sys.arg(mut cmd, "-q:v")
+        std.sys.arg(mut cmd, "85")
+        std.sys.arg(mut cmd, dst)
+        std.sys.timeout(mut cmd, 20000000000u64)
+        try {
+            let _ = std.sys.Process.run(cmd)?
+        } catch {
+            std.sys.IoError { .. } => fail VeinError.Unsupported { detail: "cwebp or ffmpeg needed for WebP conversion" }
+            std.sys.Nonzero { output } => {
+                let err = output.stderr.trim()
+                fail VeinError.Io { detail: if err.is_empty() { "WebP conversion failed" } else { err } }
+            }
+        }
+        return dst
+    }
+    let sips_fmt = if norm_ext == "jpg" {
+        "jpeg"
+    } else if norm_ext == "heic" {
+        "heic"
+    } else if norm_ext == "tiff" || norm_ext == "tif" {
+        "tiff"
+    } else if norm_ext == "gif" {
+        "gif"
+    } else if norm_ext == "bmp" {
+        "bmp"
+    } else {
+        "png"
+    }
+    let cmd = std.sys.command("/usr/bin/sips")
+    std.sys.arg(mut cmd, "-s")
+    std.sys.arg(mut cmd, "format")
+    std.sys.arg(mut cmd, sips_fmt)
+    std.sys.arg(mut cmd, src)
+    std.sys.arg(mut cmd, "--out")
+    std.sys.arg(mut cmd, dst)
+    std.sys.timeout(mut cmd, 15000000000u64)
+    try {
+        let _ = std.sys.Process.run(cmd)?
+    } catch {
+        std.sys.IoError { .. } => fail VeinError.Io { detail: "sips conversion failed" }
+        std.sys.Nonzero { .. } => fail VeinError.Io { detail: "sips conversion to $norm_ext failed" }
+    }
+    dst
+}
+
+/// Converts video to MP4, MOV, WebM, MKV, or animated GIF via `ffmpeg`.
+pub fn convert_video_format(src: str, target_ext: str) -> str needs { std.sys.Fs, std.sys.Process } fails { VeinError } {
+    let ext = ascii_lower(target_ext)
+    if ext == "mp4" { return convert_video_to_mp4(src)? }
+    let dst = make_unique_path("${stem_of_path(src)}.$ext")?
+    let bin = find_tool_bin("ffmpeg")
+    let cmd = std.sys.command(bin)
+    std.sys.arg(mut cmd, "-y")
+    std.sys.arg(mut cmd, "-i")
+    std.sys.arg(mut cmd, src)
+    if ext == "gif" {
+        std.sys.arg(mut cmd, "-vf")
+        std.sys.arg(mut cmd, "fps=12,scale=640:-1:flags=lanczos")
+    } else if ext == "webm" {
+        std.sys.arg(mut cmd, "-c:v")
+        std.sys.arg(mut cmd, "libvpx-vp9")
+        std.sys.arg(mut cmd, "-crf")
+        std.sys.arg(mut cmd, "30")
+        std.sys.arg(mut cmd, "-b:v")
+        std.sys.arg(mut cmd, "0")
+        std.sys.arg(mut cmd, "-c:a")
+        std.sys.arg(mut cmd, "libopus")
+    } else {
+        std.sys.arg(mut cmd, "-c:v")
+        std.sys.arg(mut cmd, "libx264")
+        std.sys.arg(mut cmd, "-preset")
+        std.sys.arg(mut cmd, "veryfast")
+        std.sys.arg(mut cmd, "-crf")
+        std.sys.arg(mut cmd, "22")
+        std.sys.arg(mut cmd, "-c:a")
+        std.sys.arg(mut cmd, "aac")
+    }
+    std.sys.arg(mut cmd, dst)
+    std.sys.timeout(mut cmd, 60000000000u64)
+    try {
+        let _ = std.sys.Process.run(cmd)?
+    } catch {
+        std.sys.IoError { .. } => fail VeinError.Unsupported { detail: "ffmpeg not found — install with `brew install ffmpeg`" }
+        std.sys.Nonzero { .. } => fail VeinError.Io { detail: "Video conversion to .$ext failed" }
+    }
+    dst
+}
+
+/// Converts audio (or extracts audio from video) to M4A, MP3, WAV, or FLAC via `ffmpeg`.
+pub fn convert_audio_format(src: str, target_ext: str) -> str needs { std.sys.Fs, std.sys.Process } fails { VeinError } {
+    let ext = ascii_lower(target_ext)
+    if ext == "m4a" { return extract_audio_m4a(src)? }
+    let dst = make_unique_path("${stem_of_path(src)}.$ext")?
+    let bin = find_tool_bin("ffmpeg")
+    let cmd = std.sys.command(bin)
+    std.sys.arg(mut cmd, "-y")
+    std.sys.arg(mut cmd, "-i")
+    std.sys.arg(mut cmd, src)
+    std.sys.arg(mut cmd, "-vn")
+    if ext == "mp3" {
+        std.sys.arg(mut cmd, "-c:a")
+        std.sys.arg(mut cmd, "libmp3lame")
+        std.sys.arg(mut cmd, "-q:a")
+        std.sys.arg(mut cmd, "2")
+    } else if ext == "flac" {
+        std.sys.arg(mut cmd, "-c:a")
+        std.sys.arg(mut cmd, "flac")
+    } else if ext == "wav" {
+        std.sys.arg(mut cmd, "-c:a")
+        std.sys.arg(mut cmd, "pcm_s16le")
+    }
+    std.sys.arg(mut cmd, dst)
+    std.sys.timeout(mut cmd, 30000000000u64)
+    try {
+        let _ = std.sys.Process.run(cmd)?
+    } catch {
+        std.sys.IoError { .. } => fail VeinError.Unsupported { detail: "ffmpeg not found — install with `brew install ffmpeg`" }
+        std.sys.Nonzero { .. } => fail VeinError.Io { detail: "Audio conversion to .$ext failed" }
+    }
+    dst
+}
+
+/// Parses collapsible sections for JSON/YAML/TOML/code blocks so the Preview & Quick Editor
+/// can fold/unfold nested sections cleanly with bracket matching.
+pub fn compute_fold_sections(lines: [str], ext: str) -> Vec<FoldSection> {
+    let low = ascii_lower(ext)
+    if low == "yaml" || low == "yml" {
+        return compute_yaml_folds(lines)
+    }
+    compute_brace_folds(lines)
+}
+
+priv fn compute_brace_folds(lines: [str]) -> Vec<FoldSection> {
+    let out: Vec<FoldSection> = []
+    let stack_lines: Vec<u64> = []
+    let stack_depth: Vec<u64> = []
+    for i in 0u64..lines.len() {
+        let t = lines[i].trim()
+        if t.is_empty() { continue }
+        let last = t.byte(t.len() - 1u64)
+        let opens = last == 123u8 || last == 91u8 // '{' or '['
+        let first = t.byte(0u64)
+        let closes = first == 125u8 || first == 93u8 // '}' or ']'
+        if closes && !stack_lines.is_empty() {
+            let start = stack_lines.pop() catch { NotFound { .. } => 0u64 }
+            let depth = stack_depth.pop() catch { NotFound { .. } => 0u64 }
+            if i > start + 1u64 {
+                out.push(FoldSection {
+                    start_line: start
+                    end_line: i
+                    depth
+                    label: lines[start].trim()
+                    child_count: i - start - 1u64
+                })
+            }
+        }
+        if opens && !(t.contains("}") || t.contains("]")) {
+            let d = stack_lines.len()
+            stack_lines.push(i)
+            stack_depth.push(d)
+        }
+    }
+    out
+}
+
+priv fn leading_spaces(s: str) -> u64 {
+    let n: u64 = 0u64
+    while n < s.len() && s.byte(n) == 32u8 { n += 1u64 }
+    n
+}
+
+priv fn compute_yaml_folds(lines: [str]) -> Vec<FoldSection> {
+    let out: Vec<FoldSection> = []
+    for i in 0u64..lines.len() {
+        let t = lines[i].trim()
+        if t.is_empty() || t.starts_with("#") { continue }
+        if !t.ends_with(":") { continue }
+        let base_indent = leading_spaces(lines[i])
+        let end_i = i
+        let j = i + 1u64
+        while j < lines.len() {
+            let jt = lines[j].trim()
+            if !jt.is_empty() && !jt.starts_with("#") {
+                if leading_spaces(lines[j]) <= base_indent {
+                    break
+                }
+                end_i = j
+            }
+            j += 1u64
+        }
+        if end_i > i {
+            out.push(FoldSection {
+                start_line: i
+                end_line: end_i
+                depth: base_indent / 2u64
+                label: t
+                child_count: end_i - i
+            })
+        }
+    }
+    out
+}
+
+/// Finds the matching opening or closing line for a bracket/brace fold containing `line_idx`.
+pub fn matching_bracket_line(folds: [FoldSection], line_idx: u64) -> Option<u64> {
+    for f in folds {
+        if f.start_line == line_idx { return .Some(f.end_line) }
+        if f.end_line == line_idx { return .Some(f.start_line) }
+    }
+    .None
+}
+
+/// Lightweight, instant in-document + language keyword autocomplete for the built-in Quick Editor.
+pub fn suggest_completions(doc_text: str, prefix: str, ext: str) -> Vec<str> {
+    let low_pref = ascii_lower(prefix.trim())
+    if low_pref.is_empty() { return [] }
+    let out: Vec<str> = []
+    let seen = Set.new<str>()
+
+    // 1. Language keywords
+    let kws = language_keywords(ext)
+    for kw in kws {
+        if ascii_lower(kw).starts_with(low_pref) && kw != prefix {
+            if seen.insert(kw.clone()) {
+                out.push(kw.clone())
+            }
+        }
+        if out.len() >= 8u64 { return out }
+    }
+
+    // 2. Identifiers already present in the current document
+    let cur = std.bytes.Bytes.new()
+    for i in 0u64..doc_text.len() {
+        let b = doc_text.byte(i)
+        if is_ident_byte(b) {
+            cur.push_byte(b)
+        } else if !cur.is_empty() {
+            let tok = cur.to_str() ?? ""
+            cur.clear()
+            if tok.len() > low_pref.len() && ascii_lower(tok).starts_with(low_pref) {
+                if seen.insert(tok.clone()) {
+                    out.push(move tok)
+                    if out.len() >= 8u64 { return out }
+                }
+            }
+        }
+    }
+    out
+}
+
+priv fn is_ident_byte(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) || b == 95u8 || b == 45u8
+}
+
+priv fn language_keywords(ext: str) -> Vec<str> {
+    let e = ascii_lower(ext)
+    if e == "json" || e == "jsonc" {
+        return ["true", "false", "null", "version", "name", "scripts", "dependencies", "devDependencies"]
+    }
+    if e == "yaml" || e == "yml" {
+        return ["true", "false", "null", "name:", "version:", "services:", "volumes:", "environment:", "ports:"]
+    }
+    if e == "blood" {
+        return ["pub", "priv", "fn", "struct", "enum", "let", "match", "needs", "fails", "provide", "return", "true", "false"]
+    }
+    if e == "ts" || e == "tsx" || e == "js" || e == "jsx" {
+        return ["const", "let", "function", "export", "import", "return", "async", "await", "interface", "type", "true", "false"]
+    }
+    if e == "py" {
+        return ["def", "class", "import", "from", "return", "async", "await", "True", "False", "None"]
+    }
+    ["true", "false", "null", "return", "export", "import"]
+}

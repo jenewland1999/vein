@@ -1,0 +1,11 @@
+Package {
+    name: "vein.cli"
+    src: "."
+    entry: "vein.cli.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Stdio]
+    deps: [
+        Dep { name: "vein.core", caps: [.Env, .Fs, .Process] }
+        Dep { name: "vein.macos", caps: [.Env, .Fs, .Process], allow_ffi: true }
+        Dep { name: "jsonrpc", source: .Blood }
+    ]
+}

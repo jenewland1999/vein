@@ -1,0 +1,819 @@
+namespace vein.app
+
+pub struct MStyles {
+    card: ui.StyleId
+    title: ui.StyleId
+    sub: ui.StyleId
+    field: ui.StyleId
+}
+
+/// Modal overlays: scrim + clickable backdrop (`CloseModal`) + scoped keys declared INSIDE the scrim
+/// so `blocks_input: true` never occludes `Escape`, `Space`, `Enter` or arrows.
+pub fn draw_modal_overlay(st: AppState, p: Palette, bw: f32, mut v: ui.View<Msg>) {
+    if st.modal == ModalKind.None { return }
+    let g = st.has_geist
+    let reduced = st.engine.config.view.reduced_motion
+    let scrim = v.style(ui.Style { bg: .Some(p.overlay_scrim), overlay: true, blocks_input: true })
+    let backdrop_st = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+    let ms = MStyles {
+        card: v.style(ui.Style {
+            bg: .Some(p.overlay_bg)
+            border: .Some(p.hairline)
+            border_w: bw
+            radius: R_LG
+            squircle: true
+            overlay: true
+            blocks_input: true
+            shadow_blur: 40.0
+            shadow_dy: 16.0
+            shadow_alpha: if p.is_light { 0.18 } else { 0.35 }
+            pad: ui.Insets.all(SP_7)
+            fade_enter: true
+            enter_dy: if reduced { 0.0 } else { 8.0 }
+            transition: motion_tr(reduced, M_MODAL, true)
+        })
+        title: v.style(ui.Style { color: .Some(p.ink), font: ui_font(15.0, 2u8, g) })
+        sub: v.style(ui.Style { color: .Some(p.ink_muted), font: ui_font(12.0, 0u8, g) })
+        field: v.style(ui.Style {
+            bg: .Some(p.surface)
+            border: .Some(p.border_strong)
+            border_w: bw
+            color: .Some(p.ink)
+            radius: R_SM
+            pad: ui.Insets.xy(11.0, 8.0)
+            font: ui_font(13.0, 0u8, g)
+        })
+    }
+    let enter_msg: Msg = match st.modal.clone() {
+        ModalKind.CommandPalette { .. } => Msg.ExecutePaletteSelected
+        ModalKind.NewFolder { .. } => Msg.SubmitNewFolder
+        ModalKind.NewFile { .. } => Msg.SubmitNewFile
+        ModalKind.NewFolderWithSelection { .. } => Msg.SubmitNewFolderWithSelection
+        ModalKind.CreateGitBranch { .. } => Msg.SubmitCreateBranch
+        ModalKind.InlineRename { .. } => Msg.SubmitRename
+        ModalKind.GoToPath { .. } => Msg.SubmitGoToPath
+        ModalKind.SetDefaultApp { .. } => Msg.SubmitSetDefaultApp
+        ModalKind.OpenWith { .. } => Msg.SubmitOpenWith
+        ModalKind.CreateArchive { .. } => Msg.SubmitCreateArchive
+        ModalKind.ExtractArchive { .. } => Msg.SubmitExtractArchive
+        ModalKind.BulkRename { .. } => Msg.ApplyBulkRename
+        ModalKind.VaultUnlock { .. } => Msg.SubmitVaultPassword
+        ModalKind.VaultCreate { .. } => Msg.SubmitVaultCreate
+        ModalKind.FolderDescriptionEdit { .. } => Msg.SubmitFolderDesc
+        ModalKind.NewItem { .. } => Msg.SubmitNewItem
+        ModalKind.ArchivePasswordPrompt { .. } => Msg.SubmitArchivePromptPassword
+        ModalKind.ConfirmPermanentDelete { .. } => Msg.ConfirmPermanentDelete
+        _ => Msg.Noop
+    }
+
+    v.stack("modal_scrim", ui.Box { w: .Fill, h: .Fill, style: scrim }) { mut v =>
+        v.rect("backdrop", ui.Box { w: .Fill, h: .Fill, style: backdrop_st })
+        v.on_click(Msg.CloseModal)
+        v.decorative()
+
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.CloseModal)
+        v.key(ui.KeyIn.Enter, ui.Mods {}, enter_msg)
+        match st.modal.clone() {
+            ModalKind.UniversalPreview => {
+                v.key(ui.KeyIn.Space, ui.Mods {}, Msg.CloseModal)
+                v.key(ui.KeyIn.Char { ch: 122u32 }, ui.Mods { opt: true }, Msg.TogglePreviewWordWrap)
+                v.key(ui.KeyIn.Char { ch: 61u32 }, ui.Mods {}, Msg.PreviewZoomStep { delta: 0.25 })
+                v.key(ui.KeyIn.Char { ch: 43u32 }, ui.Mods {}, Msg.PreviewZoomStep { delta: 0.25 })
+                v.key(ui.KeyIn.Char { ch: 45u32 }, ui.Mods {}, Msg.PreviewZoomStep { delta: -0.25 })
+                v.key(ui.KeyIn.Char { ch: 48u32 }, ui.Mods {}, Msg.PreviewZoomReset { level: 1.0 })
+                v.key(ui.KeyIn.Char { ch: 107u32 }, ui.Mods {}, Msg.PreviewVideoTogglePlay)
+                let is_pdf = match st.preview {
+                    .Some(doc) => doc.kind == vein.core.PreviewKind.Pdf
+                    .None => false
+                }
+                if is_pdf {
+                    v.key(ui.KeyIn.Left, ui.Mods {}, Msg.PreviewPdfPageStep { delta: -1i64 })
+                    v.key(ui.KeyIn.Right, ui.Mods {}, Msg.PreviewPdfPageStep { delta: 1i64 })
+                    v.key(ui.KeyIn.Up, ui.Mods {}, Msg.MoveSelection { delta: -1i64 })
+                    v.key(ui.KeyIn.Down, ui.Mods {}, Msg.MoveSelection { delta: 1i64 })
+                } else {
+                    v.key(ui.KeyIn.Left, ui.Mods {}, Msg.MoveSelection { delta: -1i64 })
+                    v.key(ui.KeyIn.Right, ui.Mods {}, Msg.MoveSelection { delta: 1i64 })
+                }
+            }
+            ModalKind.CommandPalette { .. } => {
+                v.key(ui.KeyIn.Up, ui.Mods {}, Msg.MovePaletteSelection { delta: -1i64 })
+                v.key(ui.KeyIn.Down, ui.Mods {}, Msg.MovePaletteSelection { delta: 1i64 })
+            }
+            _ => ()
+        }
+
+        v.col("modal_center", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            match st.modal.clone() {
+                ModalKind.None => ()
+                ModalKind.Settings { tab } => draw_settings_modal(st, tab, p, bw, mut v)
+                ModalKind.UniversalPreview => draw_universal_preview_modal(st, p, bw, ms, mut v)
+                ModalKind.CommandPalette { mode, query, selected } => draw_unified_palette(st, mode, query, selected, p, bw, ms, mut v)
+                ModalKind.GitDiff { staged, file_path, diff_text } => draw_git_diff_modal(st, staged, file_path, diff_text, p, bw, ms, mut v)
+                ModalKind.BulkRename { find, replace, prefix, suffix, case_mode, use_numbering } => {
+                    draw_bulk_rename_modal(st, find, replace, prefix, suffix, case_mode, use_numbering, p, bw, ms, mut v)
+                }
+                ModalKind.NewFolder { name } => {
+                    v.col("nf_card", ui.Box { w: .Fixed { pt: 420.0 }, h: .Hug, gap: SP_5, style: ms.card }) { mut v =>
+                        v.describe_dialog()
+                        v.text("nf_t", "New Folder", ms.title)
+                        v.field("nf_in", "Folder name", name, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 36.0 }, style: ms.field }, |move s: str| Msg.SetNewFolderName { name: move s })
+                        modal_btns(mut v, "nf", "Create", Msg.SubmitNewFolder, g, p)
+                    }
+                    consume_modal_card_clicks(mut v)
+                }
+                ModalKind.NewFile { name } => {
+                    v.col("nfile_card", ui.Box { w: .Fixed { pt: 420.0 }, h: .Hug, gap: SP_5, style: ms.card }) { mut v =>
+                        v.describe_dialog()
+                        v.text("nfile_t", "New File", ms.title)
+                        v.text("nfile_sub", "Creates an empty file in the current directory.", ms.sub)
+                        v.field("nfile_in", "notes.md", name, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 36.0 }, style: ms.field }, |move s: str| Msg.SetNewFileName { name: move s })
+                        modal_btns(mut v, "nfile", "Create File", Msg.SubmitNewFile, g, p)
+                    }
+                    consume_modal_card_clicks(mut v)
+                }
+                ModalKind.NewFolderWithSelection { name } => {
+                    let cnt = selected_count(st)
+                    v.col("nfs_card", ui.Box { w: .Fixed { pt: 440.0 }, h: .Hug, gap: SP_5, style: ms.card }) { mut v =>
+                        v.describe_dialog()
+                        v.text("nfs_t", "New Folder with Selection", ms.title)
+                        v.text("nfs_sub", "Creates a new folder and moves $cnt selected item(s) inside.", ms.sub)
+                        v.field("nfs_in", "Folder name", name, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 36.0 }, style: ms.field }, |move s: str| Msg.SetNewFolderWithSelectionName { name: move s })
+                        modal_btns(mut v, "nfs", "Create & Move", Msg.SubmitNewFolderWithSelection, g, p)
+                    }
+                    consume_modal_card_clicks(mut v)
+                }
+                ModalKind.CreateGitBranch { name } => {
+                    v.col("nb_card", ui.Box { w: .Fixed { pt: 440.0 }, h: .Hug, gap: SP_5, style: ms.card }) { mut v =>
+                        v.describe_dialog()
+                        v.text("nb_t", "Create & Switch Git Branch", ms.title)
+                        v.text("nb_sub", "Runs `git switch -c <name>` in ${st.git_info.summary.root}.", ms.sub)
+                        v.field("nb_in", "feat/my-branch", name, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 36.0 }, style: ms.field }, |move s: str| Msg.SetCreateBranchName { name: move s })
+                        modal_btns(mut v, "nb", "Create Branch", Msg.SubmitCreateBranch, g, p)
+                    }
+                    consume_modal_card_clicks(mut v)
+                }
+                ModalKind.InlineRename { name, .. } => {
+                    v.col("rn_card", ui.Box { w: .Fixed { pt: 440.0 }, h: .Hug, gap: SP_5, style: ms.card }) { mut v =>
+                        v.describe_dialog()
+                        v.text("rn_t", "Rename Item", ms.title)
+                        v.field("rn_in", "New name", name, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 36.0 }, style: ms.field }, |move s: str| Msg.SetRenameName { name: move s })
+                        modal_btns(mut v, "rn", "Rename", Msg.SubmitRename, g, p)
+                    }
+                    consume_modal_card_clicks(mut v)
+                }
+                ModalKind.GoToPath { path } => {
+                    v.col("gp_card", ui.Box { w: .Fixed { pt: 520.0 }, h: .Hug, gap: SP_5, style: ms.card }) { mut v =>
+                        v.describe_dialog()
+                        v.text("gp_t", "Go to Folder Path", ms.title)
+                        v.field("gp_in", "~/Developer", path, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 36.0 }, style: ms.field }, |move s: str| Msg.SetGoToPath { path: move s })
+                        modal_btns(mut v, "gp", "Go", Msg.SubmitGoToPath, g, p)
+                    }
+                    consume_modal_card_clicks(mut v)
+                }
+                ModalKind.SetDefaultApp { ext, app } => {
+                    v.col("da_card", ui.Box { w: .Fixed { pt: 460.0 }, h: .Hug, gap: SP_5, style: ms.card }) { mut v =>
+                        v.describe_dialog()
+                        v.text("da_t", "Default App for .$ext", ms.title)
+                        v.text("da_sub", "Saved in Vein's config.toml without modifying macOS LaunchServices.", ms.sub)
+                        v.field("da_in", "Visual Studio Code", app, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 36.0 }, style: ms.field }, |move s: str| Msg.SetDefaultAppValue { app: move s })
+                        v.row("da_presets", ui.Box { w: .Fill, h: .Hug, gap: SP_3 }) { mut v =>
+                            draw_compact_btn(mut v, "dap_vsc", "VS Code", false, g, p, Msg.SetDefaultAppValue { app: "Visual Studio Code" })
+                            draw_compact_btn(mut v, "dap_t3", "T3 Code", false, g, p, Msg.SetDefaultAppValue { app: "T3 Code" })
+                            draw_compact_btn(mut v, "dap_zed", "Zed", false, g, p, Msg.SetDefaultAppValue { app: "Zed" })
+                        }
+                        modal_btns(mut v, "da", "Save", Msg.SubmitSetDefaultApp, g, p)
+                    }
+                    consume_modal_card_clicks(mut v)
+                }
+                ModalKind.VaultUnlock { name, password, error, .. } => draw_vault_unlock_modal(st, name, password, error, p, bw, ms, mut v)
+                ModalKind.VaultCreate { name, password, confirm, reauth_secs, hidden, show_pw, error, .. } => {
+                    draw_vault_create_modal(st, name, password, confirm, reauth_secs, hidden, show_pw, error, p, bw, ms, mut v)
+                }
+                ModalKind.OpenWith { path, query, selected_app, scope } => draw_open_with_modal(st, path, query, selected_app, scope, p, bw, ms, mut v)
+                ModalKind.CreateArchive { sources, name, format, level, encrypt, password } => {
+                    draw_create_archive_modal(st, sources, name, format, level, encrypt, password, p, bw, ms, mut v)
+                }
+                ModalKind.ExtractArchive { archive_path, mode, custom_folder, password } => {
+                    draw_extract_archive_modal(st, archive_path, mode, custom_folder, password, p, bw, ms, mut v)
+                }
+                ModalKind.FolderIconPicker { query, .. } => draw_folder_icon_picker(st, query, p, bw, ms, mut v)
+                ModalKind.NewItem { kind, name, template_id, folder_color, folder_icon, target_path } => {
+                    draw_new_item_modal(st, kind, name, template_id, folder_color, folder_icon, target_path, p, bw, ms, mut v)
+                }
+                ModalKind.ArchivePasswordPrompt { archive_path, inner_path, password, error, .. } => {
+                    draw_archive_password_modal(st, archive_path, inner_path, password, error, p, bw, ms, mut v)
+                }
+                ModalKind.ConfirmPermanentDelete { paths } => draw_confirm_permanent_delete_modal(st, paths, p, bw, ms, mut v)
+                ModalKind.FolderDescriptionEdit { .. } => {
+                    v.col("fd_card", ui.Box { w: .Fixed { pt: 440.0 }, h: .Hug, gap: SP_5, style: ms.card }) { mut v =>
+                        v.describe_dialog()
+                        v.text("fd_t", "Folder Description", ms.title)
+                        v.text_field("fd_in", "Add a description…", st.folder_desc_field, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 36.0 }, style: ms.field }, |move c: ui.FieldChange| Msg.FolderDescFieldChanged { change: move c })
+                        modal_btns(mut v, "fd", "Save", Msg.SubmitFolderDesc, g, p)
+                    }
+                    consume_modal_card_clicks(mut v)
+                }
+            }
+        }
+    }
+}
+
+pub fn modal_btns(mut v: ui.View<Msg>, key: str, ok_label: str, move ok: Msg, g: bool, p: Palette) {
+    v.row("${key}_btns", ui.Box { w: .Fill, h: .Hug, gap: SP_4, justify: .End }) { mut v =>
+        draw_action_btn(mut v, "${key}_cancel", "Cancel", false, g, p, Msg.CloseModal)
+        draw_action_btn(mut v, "${key}_ok", ok_label, true, g, p, move ok)
+    }
+}
+
+/// 360pt vault sheet. Wrong password turns the border `danger` and shakes the field horizontally.
+priv fn draw_vault_unlock_modal(
+    st: AppState,
+    name: str,
+    password: str,
+    error: str,
+    p: Palette,
+    bw: f32,
+    ms: MStyles,
+    mut v: ui.View<Msg>
+) {
+    let g = st.has_geist
+    let shake: f32 = if st.vault_shake_frames > 0u64 { if st.vault_shake_frames % 2u64 == 0u64 { 6.0 } else { 0.0 } } else { 0.0 }
+    let has_err = !error.is_empty()
+    let pw_st = v.style(ui.Style {
+        bg: .Some(p.surface)
+        border: .Some(if has_err { p.danger } else { p.border_strong })
+        border_w: if has_err { 1.5 } else { bw }
+        color: .Some(p.ink)
+        radius: R_SM
+        pad: ui.Insets { left: 11.0 + shake, top: 8.0, right: 11.0, bottom: 8.0 }
+        font: ui_font(13.0, 0u8, g)
+    })
+    let err_st = v.style(ui.Style { color: .Some(p.danger), font: ui_font(12.0, 0u8, g) })
+    let center_st = v.style(ui.Style { text_align: .Some(ui.TextAlign.Center), color: .Some(p.ink), font: ui_font(15.0, 2u8, g) })
+    v.col("vu_card", ui.Box { w: .Fixed { pt: 360.0 }, h: .Hug, gap: SP_5, align: .Center, style: ms.card }) { mut v =>
+        v.describe_dialog()
+        v.system_symbol("vu_lock", "lock.fill", 28.0, 26.0, 1u8, ui.IconTint.Color { color: p.ink_subtle })
+        v.text("vu_t", "Unlock $name", center_st)
+        draw_action_btn(mut v, "vu_touch", "◉ Unlock with Touch ID", true, g, p, Msg.UnlockVaultTouchId)
+        v.field("vu_pw", "Password", password, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 32.0 }, style: pw_st }, |move s: str| Msg.SetVaultPassword { text: move s })
+        if has_err { v.text("vu_err", error, err_st) }
+        v.row("vu_btns", ui.Box { w: .Fill, h: .Hug, gap: SP_4, justify: .End }) { mut v =>
+            draw_action_btn(mut v, "vu_cancel", "Cancel", false, g, p, Msg.CloseModal)
+            draw_action_btn(mut v, "vu_ok", "Unlock", true, g, p, Msg.SubmitVaultPassword)
+        }
+    }
+    consume_modal_card_clicks(mut v)
+}
+
+priv fn draw_vault_create_modal(
+    st: AppState,
+    name: str,
+    password: str,
+    confirm: str,
+    reauth_secs: u64,
+    hidden: bool,
+    show_pw: bool,
+    error: str,
+    p: Palette,
+    bw: f32,
+    ms: MStyles,
+    mut v: ui.View<Msg>
+) {
+    let g = st.has_geist
+    let gm = st.has_geist_mono
+    let err_st = v.style(ui.Style { color: .Some(p.danger), font: ui_font(12.0, 0u8, g) })
+    let lbl_st = v.style(ui.Style { color: .Some(p.ink_muted), font: ui_font(11.5, 1u8, g) })
+    let peek_st = v.style(ui.Style { color: .Some(p.ink_subtle), font: mono_font(11.0, false, gm) })
+    let fs = ui.FieldSpec { w: .Fill, h: .Fixed { pt: 34.0 }, style: ms.field }
+    v.col("vc_card", ui.Box { w: .Fixed { pt: 460.0 }, h: .Hug, gap: SP_5, style: ms.card }) { mut v =>
+        v.describe_dialog()
+        v.text("vc_t", "Create Encrypted Vault", ms.title)
+        v.text("vc_sub", "Contents are encrypted with this password. It cannot be recovered.", ms.sub)
+        v.field("vc_name", "Vault name", name, fs, |move s: str| Msg.SetVaultCreateName { text: move s })
+        v.row("vc_pw_row", ui.Box { w: .Fill, h: .Hug, gap: SP_3, align: .Center }) { mut v =>
+            v.field("vc_pw", "Password", password, fs, |move s: str| Msg.SetVaultCreatePassword { text: move s })
+            draw_compact_btn(mut v, "vc_gen", "Generate", false, g, p, Msg.GenerateVaultCreatePassword)
+            draw_compact_btn(mut v, "vc_show", if show_pw { "Hide" } else { "Show" }, false, g, p, Msg.ToggleVaultCreateShowPassword)
+        }
+        if !password.is_empty() {
+            let peek = if show_pw { password.clone() } else { mask_dots(password.len()) }
+            v.text("vc_peek", peek, peek_st)
+            draw_strength_meter(mut v, "vc_str", password, true, g, p)
+        }
+        v.field("vc_confirm", "Confirm password", confirm, fs, |move s: str| Msg.SetVaultCreateConfirm { text: move s })
+        v.text("vc_reauth_l", "Require password again", lbl_st)
+        v.row("vc_reauth", ui.Box { w: .Fill, h: .Hug, gap: SP_2 }) { mut v =>
+            draw_pill(mut v, "vc_ra0", "Every access", reauth_secs == 0u64, g, p, bw, Msg.SetVaultCreateReauth { secs: 0u64 })
+            draw_pill(mut v, "vc_ra1", "1m", reauth_secs == 60u64, g, p, bw, Msg.SetVaultCreateReauth { secs: 60u64 })
+            draw_pill(mut v, "vc_ra5", "5m", reauth_secs == 300u64, g, p, bw, Msg.SetVaultCreateReauth { secs: 300u64 })
+            draw_pill(mut v, "vc_ra15", "15m", reauth_secs == 900u64, g, p, bw, Msg.SetVaultCreateReauth { secs: 900u64 })
+            draw_pill(mut v, "vc_ra60", "1h", reauth_secs == 3600u64, g, p, bw, Msg.SetVaultCreateReauth { secs: 3600u64 })
+            draw_pill(mut v, "vc_rax", "App close", reauth_secs == 999999999u64, g, p, bw, Msg.SetVaultCreateReauth { secs: 999999999u64 })
+        }
+        draw_check_row(mut v, "vc_hide", "Hide this vault from normal folders & sidebar", hidden, g, p, bw, Msg.ToggleVaultCreateHidden)
+        draw_info_callout(mut v, "vc_pqc", "Post-Quantum Hybrid Encryption: FIPS 203 ML-KEM-1024 key encapsulation + PBKDF2-HMAC-SHA512 (600k) + AES-256-CTR + HMAC-SHA512. Touch ID is enabled automatically when available.", g, p, bw)
+        if !error.is_empty() { v.text("vc_err", error, err_st) }
+        modal_btns(mut v, "vc", "Create Vault", Msg.SubmitVaultCreate, g, p)
+    }
+    consume_modal_card_clicks(mut v)
+}
+
+priv fn mask_dots(n: u64) -> str {
+    let out = ""
+    let cap = if n > 32u64 { 32u64 } else { n }
+    for _ in 0u64..cap { out.push("•") }
+    out
+}
+
+priv fn strength_color(score: u8, p: Palette) -> ui.Color {
+    if score <= 1u8 { p.danger } else if score == 2u8 { p.warn } else if score == 3u8 { p.accent } else { p.success }
+}
+
+/// 4-segment strength bar (red / amber / accent / green) plus label, entropy and feedback.
+priv fn draw_strength_meter(mut v: ui.View<Msg>, key: str, password: str, with_hibp_note: bool, g: bool, p: Palette) {
+    let s = vein.core.analyze_password_strength(password)
+    let col = strength_color(s.score, p)
+    let lit: u8 = if s.score < 1u8 { 1u8 } else { s.score }
+    let on_st = v.style(ui.Style { bg: .Some(col), radius: 2.0 })
+    let off_st = v.style(ui.Style { bg: .Some(p.hairline), radius: 2.0 })
+    let txt_st = v.style(ui.Style { color: .Some(col), font: ui_font(11.5, 1u8, g) })
+    let note_st = v.style(ui.Style { color: .Some(p.ink_subtle), font: ui_font(10.5, 0u8, g) })
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: SP_2 }) { mut v =>
+        v.row("${key}_bar", ui.Box { w: .Fill, h: .Fixed { pt: 4.0 }, gap: SP_2 }) { mut v =>
+            for i in 0u8..4u8 {
+                v.spacer_styled("${key}_seg$i", .Fill, .Fixed { pt: 4.0 }, if i < lit { on_st } else { off_st })
+            }
+        }
+        v.text_box("${key}_lbl", "${s.label} (${s.entropy_bits} bits) · ${s.feedback}", .Fill, .Hug, txt_st)
+        if with_hibp_note {
+            v.text_box("${key}_note", "Local strength analysis · Breach checking (Have I Been Pwned) coming in a future update", .Fill, .Hug, note_st)
+        }
+    }
+}
+
+/// Full-width toggle row with a leading checkbox glyph.
+priv fn draw_check_row(mut v: ui.View<Msg>, key: str, label: str, on: bool, g: bool, p: Palette, bw: f32, move msg: Msg) {
+    let row_st = v.style(ui.Style {
+        bg: .Some(if on { p.surface_selected } else { ui.Color.clear() })
+        hover_bg: .Some(if on { p.surface_selected } else { p.surface_hover })
+        border: .Some(if on { p.border_strong } else { p.hairline })
+        border_w: bw
+        radius: R_SM
+        pad: ui.Insets.xy(10.0, 7.0)
+    })
+    let txt_st = v.style(ui.Style { color: .Some(if on { p.ink } else { p.ink_muted }), font: ui_font(12.5, if on { 1u8 } else { 0u8 }, g) })
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: SP_3, align: .Center, style: row_st }) { mut v =>
+        v.on_click(move msg)
+        v.describe(if on { ui.SELECTED | ui.SELECTABLE } else { ui.SELECTABLE }, label)
+        v.system_symbol("${key}_i", if on { "checkmark.square.fill" } else { "square" }, 14.0, 13.0, 1u8, ui.IconTint.Color { color: if on { p.ink } else { p.ink_subtle } })
+        v.text_box("${key}_t", label, .Fill, .Hug, txt_st)
+    }
+}
+
+/// Flat, tinted read-only callout for security notes.
+priv fn draw_info_callout(mut v: ui.View<Msg>, key: str, text: str, g: bool, p: Palette, bw: f32) {
+    let box_st = v.style(ui.Style { bg: .Some(p.accent_soft), border: .Some(color_alpha(p.accent, 0.25)), border_w: bw, radius: R_SM, pad: ui.Insets.xy(12.0, 10.0) })
+    let txt_st = v.style(ui.Style { color: .Some(p.ink_muted), font: ui_font(11.5, 0u8, g) })
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: SP_3, align: .Start, style: box_st }) { mut v =>
+        v.system_symbol("${key}_i", "lock.shield", 14.0, 13.0, 1u8, ui.IconTint.Color { color: p.accent })
+        v.text_box("${key}_t", text, .Fill, .Hug, txt_st)
+    }
+}
+
+/// 420pt SF Symbol picker: search + 8-column grid, `Reset` restores the default folder glyph.
+priv fn draw_folder_icon_picker(st: AppState, query: str, p: Palette, bw: f32, ms: MStyles, mut v: ui.View<Msg>) {
+    let g = st.has_geist
+    let q = vein.core.ascii_lower(query.trim())
+    let cur = st.preview_appearance.symbol.clone()
+    let hits: Vec<vein.core.FolderSymbolItem> = []
+    for it in vein.core.folder_symbol_catalog() {
+        if it.symbol.is_empty() { continue }
+        if q.is_empty() || vein.core.ascii_lower("${it.label} ${it.symbol} ${it.category}").contains(q) { hits.push(it.clone()) }
+    }
+    v.col("ip_card", ui.Box { w: .Fixed { pt: 420.0 }, h: .Hug, gap: SP_5, style: ms.card }) { mut v =>
+        v.describe_dialog()
+        v.row("ip_hdr", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
+            v.text("ip_t", "Folder Icon", ms.title)
+            draw_compact_btn(mut v, "ip_reset", "Reset", false, g, p, Msg.SetFolderIcon { symbol: "" })
+        }
+        v.field("ip_in", "Search symbols…", query, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 34.0 }, style: ms.field }, |move s: str| Msg.SetFolderIconQuery { text: move s })
+        if hits.is_empty() { v.text("ip_none", "No matching symbols.", ms.sub) }
+        v.scroll("ip_scroll", ui.Box { w: .Fill, h: .Fixed { pt: 220.0 }, gap: SP_2, style: v.style(ui.Style { pad: ui.Insets.all(4.0) }) }) { mut v =>
+            let rows = (hits.len() + 7u64) / 8u64
+            for r in 0u64..rows {
+                v.row("ip_r$r", ui.Box { w: .Fill, h: .Hug, gap: SP_2 }) { mut v =>
+                    for c in 0u64..8u64 {
+                        let i = r * 8u64 + c
+                        if i >= hits.len() { break }
+                        let it = hits[i]
+                        let sel = it.symbol == cur
+                        let cell = v.style(ui.Style {
+                            bg: .Some(if sel { p.surface_selected } else { ui.Color.clear() })
+                            hover_bg: .Some(if sel { p.surface_selected } else { p.surface_hover })
+                            radius: R_SM
+                        })
+                        v.row("ip_c$i", ui.Box { w: .Fixed { pt: 40.0 }, h: .Fixed { pt: 36.0 }, align: .Center, justify: .Center, style: cell }) { mut v =>
+                            v.on_click(Msg.SetFolderIcon { symbol: it.symbol.clone() })
+                            v.describe(if sel { ui.SELECTED | ui.SELECTABLE } else { ui.SELECTABLE }, it.label.clone())
+                            v.system_symbol("ip_s$i", it.symbol.clone(), 16.0, 15.0, 1u8, ui.IconTint.Color { color: if sel { p.ink } else { p.ink_muted } })
+                        }
+                    }
+                }
+            }
+        }
+    }
+    consume_modal_card_clicks(mut v)
+}
+
+/// Unified Command Palette & Search (`⌘K` / `⌘F`).
+priv fn draw_unified_palette(
+    st: AppState,
+    mode: PaletteMode,
+    query: str,
+    selected: u64,
+    p: Palette,
+    bw: f32,
+    ms: MStyles,
+    mut v: ui.View<Msg>
+) {
+    let g = st.has_geist
+    let hint_st = v.style(ui.Style { color: .Some(p.ink_subtle), font: ui_font(11.0, 0u8, g) })
+    let div_st = v.style(ui.Style { bg: .Some(p.hairline) })
+    let lbl_st = v.style(ui.Style { color: .Some(p.ink), font: ui_font(12.5, 0u8, g) })
+    let kbd_st = v.style(ui.Style { bg: .Some(p.surface), color: .Some(p.ink_muted), radius: R_XS, pad: ui.Insets.xy(6.0, 2.0), font: ui_font(10.5, 1u8, g) })
+    let hit_n = v.style(ui.Style { color: .Some(p.ink), font: ui_font(12.5, 1u8, g) })
+    let searching = mode == PaletteMode.Search
+
+    v.col("palette_card", ui.Box { w: .Fixed { pt: 640.0 }, h: .Fixed { pt: 520.0 }, gap: SP_4, style: ms.card }) { mut v =>
+        v.describe_dialog()
+        v.row("pal_tabs", ui.Box { w: .Fill, h: .Hug, gap: SP_3, align: .Center, justify: .SpaceBetween }) { mut v =>
+            v.row("pal_seg", ui.Box { w: .Hug, h: .Hug, gap: SP_3 }) { mut v =>
+                draw_pill(mut v, "pm_cmd", "Commands (⌘K)", !searching, g, p, bw, Msg.SetPaletteMode { mode: PaletteMode.Commands })
+                draw_pill(mut v, "pm_srch", "Search Files (⌘F)", searching, g, p, bw, Msg.SetPaletteMode { mode: PaletteMode.Search })
+            }
+            v.row("pal_r", ui.Box { w: .Hug, h: .Hug, gap: SP_4, align: .Center }) { mut v =>
+                v.text("pal_esc", "↑↓ Navigate · ⏎ Run · Esc Close", hint_st)
+                draw_close_icon_btn(mut v, "pal_x", "Close Palette", g, p, Msg.CloseModal)
+            }
+        }
+        let ph = if searching { "Search filenames and extensions…" } else { "Type a command…" }
+        v.field("pal_in", ph, query, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 38.0 }, style: ms.field }, |move s: str| Msg.SetPaletteQuery { text: move s })
+        if searching {
+            v.row("srch_filters", ui.Box { w: .Fill, h: .Hug, gap: SP_3 }) { mut v =>
+                let sub = st.search_scope == vein.core.SearchScope.Subtree
+                draw_pill(mut v, "sf_scope", if sub { "Scope: Subtree" } else { "Scope: Folder" }, sub, g, p, bw, Msg.ToggleSearchScope)
+                draw_pill(mut v, "sf_code", "Code", st.search_cat == .Some(vein.core.FileCategory.Code), g, p, bw, Msg.SetSearchCategory { cat: .Some(vein.core.FileCategory.Code) })
+                draw_pill(mut v, "sf_img", "Images", st.search_cat == .Some(vein.core.FileCategory.Image), g, p, bw, Msg.SetSearchCategory { cat: .Some(vein.core.FileCategory.Image) })
+                draw_pill(mut v, "sf_vid", "Videos", st.search_cat == .Some(vein.core.FileCategory.Video), g, p, bw, Msg.SetSearchCategory { cat: .Some(vein.core.FileCategory.Video) })
+                draw_pill(mut v, "sf_md", "Markdown", st.search_cat == .Some(vein.core.FileCategory.Markdown), g, p, bw, Msg.SetSearchCategory { cat: .Some(vein.core.FileCategory.Markdown) })
+                draw_pill(mut v, "sf_7d", "7 Days", st.search_date == vein.core.DateFilter.Last7Days, g, p, bw, Msg.SetSearchDate { df: vein.core.DateFilter.Last7Days })
+            }
+        }
+        v.spacer_styled("pal_div", .Fill, .Fixed { pt: 1.0 }, div_st)
+        v.scroll("pal_list", ui.Box { w: .Fill, h: .Fill, gap: SP_1 }) { mut v =>
+            if !searching {
+                let items = build_palette_commands(st, query)
+                for i in 0u64..items.len() {
+                    let c = items[i]
+                    let sel = i == selected
+                    let row_st = v.style(ui.Style {
+                        bg: .Some(if sel { p.surface_selected } else { ui.Color.clear() })
+                        hover_bg: .Some(if sel { p.surface_selected } else { p.surface_hover })
+                        radius: R_SM
+                        pad: ui.Insets.xy(10.0, 7.0)
+                    })
+                    v.row("pcmd_$i", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, style: row_st }) { mut v =>
+                        v.on_click(Msg.RunActionId { id: c.id.clone() })
+                        v.text("pc_l_$i", c.label, lbl_st)
+                        v.spacer("pc_sp_$i", .Fill, .Fixed { pt: 1.0 })
+                        v.text("pc_c_$i", c.category, hint_st)
+                        v.text("pc_k_$i", c.shortcut, kbd_st)
+                    }
+                }
+            } else if st.search_hits.is_empty() {
+                v.text("ps_empty", "No matching files found.", ms.sub)
+            } else {
+                for i in 0u64..st.search_hits.len() {
+                    let hit = st.search_hits[i]
+                    let sel = i == selected
+                    let row_st = v.style(ui.Style {
+                        bg: .Some(if sel { p.surface_selected } else { ui.Color.clear() })
+                        hover_bg: .Some(if sel { p.surface_selected } else { p.surface_hover })
+                        radius: R_SM
+                        pad: ui.Insets.xy(10.0, 7.0)
+                    })
+                    v.row("ps_$i", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, style: row_st }) { mut v =>
+                        v.on_click(Msg.OpenSearchHit { idx: i })
+                        draw_file_glyph(mut v, "ps_i_$i", hit.entry.category, p, 15.0)
+                        v.text("ps_n_$i", hit.entry.name, hit_n)
+                        v.spacer("ps_sp_$i", .Fill, .Fixed { pt: 1.0 })
+                        v.text("ps_r_$i", truncate_label(hit.relative_path, 38u64), hint_st)
+                    }
+                }
+            }
+        }
+    }
+    consume_modal_card_clicks(mut v)
+}
+
+/// Git Diff viewer: Working Tree vs Staged, colour-coded unified diff in mono.
+priv fn draw_git_diff_modal(
+    st: AppState,
+    staged: bool,
+    file_path: Option<str>,
+    diff_text: str,
+    p: Palette,
+    bw: f32,
+    ms: MStyles,
+    mut v: ui.View<Msg>
+) {
+    let g = st.has_geist
+    let gm = st.has_geist_mono
+    let div_st = v.style(ui.Style { bg: .Some(p.hairline) })
+    let code_bg = v.style(ui.Style { bg: .Some(p.canvas), border: .Some(p.border), border_w: bw, radius: R_MD, pad: ui.Insets.all(12.0) })
+    let heading = match file_path {
+        .Some(fp) => "Git Diff · ${truncate_label(fp, 48u64)}"
+        .None => "Git Diff · ${st.git_info.summary.branch}"
+    }
+    v.col("gdiff_card", ui.Box { w: .Fixed { pt: 880.0 }, h: .Fixed { pt: 620.0 }, gap: SP_4, style: ms.card }) { mut v =>
+        v.describe_dialog()
+        v.row("gd_hdr", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
+            v.row("gd_hl", ui.Box { w: .Hug, h: .Hug, gap: SP_4, align: .Center }) { mut v =>
+                v.system_symbol("gd_ico", "arrow.triangle.branch", 15.0, 15.0, 2u8, ui.IconTint.Color { color: p.ink_muted })
+                v.text("gd_t", heading, ms.title)
+                draw_pill(mut v, "gd_wt", "Working Tree", !staged, g, p, bw, if staged { Msg.ToggleGitDiffStaged } else { Msg.Noop })
+                draw_pill(mut v, "gd_st", "Staged", staged, g, p, bw, if staged { Msg.Noop } else { Msg.ToggleGitDiffStaged })
+            }
+            draw_close_icon_btn(mut v, "gd_close", "Close Diff (Esc)", g, p, Msg.CloseModal)
+        }
+        v.spacer_styled("gd_div", .Fill, .Fixed { pt: 1.0 }, div_st)
+        v.scroll("gd_scroll", ui.Box { w: .Fill, h: .Fill, gap: SP_1, style: code_bg }) { mut v =>
+            if diff_text.trim().is_empty() {
+                v.text("gd_empty", if staged { "No staged changes to show." } else { "Working tree has no unstaged diff." }, ms.sub)
+            } else {
+                let lines = diff_text.lines()
+                let limit = if lines.len() > 360u64 { 360u64 } else { lines.len() }
+                for i in 0u64..limit {
+                    let ln = if st.engine.config.privacy_mode { vein.core.redact_line_secrets(lines[i]) } else { lines[i].clone() }
+                    let (fg, row_bg): (ui.Color, Option<ui.Color>) = if ln.starts_with("+") && !ln.starts_with("+++") {
+                        (p.git_added, .Some(color_alpha(p.git_added, 0.08)))
+                    } else if ln.starts_with("-") && !ln.starts_with("---") {
+                        (p.danger, .Some(color_alpha(p.danger, 0.08)))
+                    } else if ln.starts_with("@@") {
+                        (p.accent, .Some(p.accent_soft))
+                    } else if ln.starts_with("diff --git") || ln.starts_with("index ") || ln.starts_with("---") || ln.starts_with("+++") {
+                        (p.ink_subtle, .None)
+                    } else {
+                        (p.ink, .None)
+                    }
+                    let lst = v.style(ui.Style { bg: row_bg, color: .Some(fg), radius: 3.0, pad: ui.Insets.xy(4.0, 1.0), font: mono_font(11.5, false, gm) })
+                    v.text_box("gdl_$i", if ln.is_empty() { " " } else { ln }, .Fill, .Hug, lst)
+                }
+            }
+        }
+    }
+    consume_modal_card_clicks(mut v)
+}
+
+priv fn draw_bulk_rename_modal(
+    st: AppState,
+    find: str,
+    replace: str,
+    prefix: str,
+    suffix: str,
+    case_mode: vein.core.BulkCaseMode,
+    use_numbering: bool,
+    p: Palette,
+    bw: f32,
+    ms: MStyles,
+    mut v: ui.View<Msg>
+) {
+    let g = st.has_geist
+    let gm = st.has_geist_mono
+    let row_m = v.style(ui.Style { color: .Some(p.ink_muted), font: mono_font(11.5, false, gm) })
+    let row_ok = v.style(ui.Style { color: .Some(p.ink), font: mono_font(11.5, true, gm) })
+    let row_err = v.style(ui.Style { color: .Some(p.danger), font: mono_font(11.5, true, gm) })
+    let fs = ui.FieldSpec { w: .Fill, h: .Fixed { pt: 34.0 }, style: ms.field }
+    v.col("br_card", ui.Box { w: .Fixed { pt: 640.0 }, h: .Fixed { pt: 500.0 }, gap: SP_4, style: ms.card }) { mut v =>
+        v.describe_dialog()
+        v.text("br_t", "Bulk Rename", ms.title)
+        v.row("br_r1", ui.Box { w: .Fill, h: .Hug, gap: SP_4 }) { mut v =>
+            v.field("br_f", "Find", find, fs, |move s: str| Msg.SetBulkFind { text: move s })
+            v.field("br_r", "Replace", replace, fs, |move s: str| Msg.SetBulkReplace { text: move s })
+        }
+        v.row("br_r2", ui.Box { w: .Fill, h: .Hug, gap: SP_4 }) { mut v =>
+            v.field("br_p", "Prefix", prefix, fs, |move s: str| Msg.SetBulkPrefix { text: move s })
+            v.field("br_s", "Suffix", suffix, fs, |move s: str| Msg.SetBulkSuffix { text: move s })
+        }
+        v.row("br_opts", ui.Box { w: .Fill, h: .Hug, gap: SP_3 }) { mut v =>
+            draw_pill(mut v, "bc_k", "Keep Case", case_mode == vein.core.BulkCaseMode.Keep, g, p, bw, Msg.SetBulkCase { mode: vein.core.BulkCaseMode.Keep })
+            draw_pill(mut v, "bc_l", "lower", case_mode == vein.core.BulkCaseMode.Lower, g, p, bw, Msg.SetBulkCase { mode: vein.core.BulkCaseMode.Lower })
+            draw_pill(mut v, "bc_u", "UPPER", case_mode == vein.core.BulkCaseMode.Upper, g, p, bw, Msg.SetBulkCase { mode: vein.core.BulkCaseMode.Upper })
+            draw_pill(mut v, "bc_n", "Numbering", use_numbering, g, p, bw, Msg.ToggleBulkNumbering)
+        }
+        v.text("br_st", "${st.bulk_plan.changed_count} file(s) will change", ms.sub)
+        v.scroll("br_prev", ui.Box { w: .Fill, h: .Fill, gap: 3.0 }) { mut v =>
+            for i in 0u64..st.bulk_plan.steps.len() {
+                let step = st.bulk_plan.steps[i]
+                let sty = if step.conflict { row_err } else if step.src_name != step.dst_name { row_ok } else { row_m }
+                v.text("brs_$i", "${step.src_name}  →  ${step.dst_name}", sty)
+            }
+        }
+        modal_btns(mut v, "br", "Apply Rename", Msg.ApplyBulkRename, g, p)
+    }
+    consume_modal_card_clicks(mut v)
+}
+
+/// Radio-style selectable row with a leading checkmark when active.
+priv fn draw_radio_row(mut v: ui.View<Msg>, key: str, label: str, on: bool, g: bool, p: Palette, move msg: Msg) {
+    let row_st = v.style(ui.Style {
+        bg: .Some(if on { p.surface_selected } else { ui.Color.clear() })
+        hover_bg: .Some(if on { p.surface_selected } else { p.surface_hover })
+        radius: R_SM
+        pad: ui.Insets.xy(10.0, 6.0)
+    })
+    let txt_st = v.style(ui.Style { color: .Some(if on { p.ink } else { p.ink_muted }), font: ui_font(12.5, if on { 1u8 } else { 0u8 }, g) })
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: SP_3, align: .Center, style: row_st }) { mut v =>
+        v.on_click(move msg)
+        v.describe(if on { ui.SELECTED | ui.SELECTABLE } else { ui.SELECTABLE }, label)
+        v.row("${key}_ck", ui.Box { w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 }, align: .Center, justify: .Center }) { mut v =>
+            if on { v.system_symbol("${key}_i", "checkmark", 12.0, 11.0, 2u8, ui.IconTint.Color { color: p.ink }) }
+        }
+        v.text_box("${key}_t", label, .Fill, .Hug, txt_st)
+    }
+}
+
+priv fn modal_header(mut v: ui.View<Msg>, key: str, title: str, sub: str, ms: MStyles) {
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: SP_1 }) { mut v =>
+        v.text("${key}_t", title, ms.title)
+        if !sub.is_empty() { v.text("${key}_s", sub, ms.sub) }
+    }
+}
+
+/// 520×540pt "Open With…" sheet: filter, app list (recommended first), and five persistence scopes.
+priv fn draw_open_with_modal(
+    st: AppState,
+    path: str,
+    query: str,
+    selected_app: str,
+    scope: vein.core.OpenWithScope,
+    p: Palette,
+    bw: f32,
+    ms: MStyles,
+    mut v: ui.View<Msg>
+) {
+    let g = st.has_geist
+    let ext = vein.core.extract_ext(vein.core.leaf_name(path))
+    let dot_ext = if ext.is_empty() { "this type" } else { ".$ext" }
+    let lbl_st = v.style(ui.Style { color: .Some(p.ink_muted), font: ui_font(11.5, 1u8, g) })
+    let div_st = v.style(ui.Style { bg: .Some(p.hairline) })
+    let q = vein.core.ascii_lower(query.trim())
+    let apps: Vec<vein.core.InstalledApp> = []
+    for pass in 0u8..2u8 {
+        for a in st.installed_apps {
+            if a.recommended != (pass == 0u8) { continue }
+            if q.is_empty() || vein.core.ascii_lower(a.name).contains(q) { apps.push(a.clone()) }
+        }
+    }
+    v.col("ow_card", ui.Box { w: .Fixed { pt: 520.0 }, h: .Fixed { pt: 540.0 }, gap: SP_4, style: ms.card }) { mut v =>
+        v.describe_dialog()
+        modal_header(mut v, "ow_hdr", "Open With…", vein.core.leaf_name(path), ms)
+        v.field("ow_q", "Filter installed apps…", query, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 34.0 }, style: ms.field }, |move s: str| Msg.SetOpenWithQuery { text: move s })
+        v.scroll("ow_list", ui.Box { w: .Fill, h: .Fill, gap: SP_1 }) { mut v =>
+            if apps.is_empty() { v.text("ow_none", "No matching apps.", ms.sub) }
+            for i in 0u64..apps.len() {
+                draw_open_with_app_row(mut v, i, apps[i], apps[i].path == selected_app, g, p, bw)
+            }
+        }
+        v.spacer_styled("ow_div", .Fill, .Fixed { pt: 1.0 }, div_st)
+        v.text("ow_scope_l", "Apply this choice:", lbl_st)
+        v.col("ow_scopes", ui.Box { w: .Fill, h: .Hug, gap: SP_1 }) { mut v =>
+            draw_radio_row(mut v, "ow_s0", "Just this once", scope == vein.core.OpenWithScope.Once, g, p, Msg.SetOpenWithScope { scope: vein.core.OpenWithScope.Once })
+            draw_radio_row(mut v, "ow_s1", "Until restart (all $dot_ext files)", scope == vein.core.OpenWithScope.UntilRestart, g, p, Msg.SetOpenWithScope { scope: vein.core.OpenWithScope.UntilRestart })
+            draw_radio_row(mut v, "ow_s2", "Always for this file", scope == vein.core.OpenWithScope.ThisFile, g, p, Msg.SetOpenWithScope { scope: vein.core.OpenWithScope.ThisFile })
+            draw_radio_row(mut v, "ow_s3", "Always for $dot_ext in Vein", scope == vein.core.OpenWithScope.FileTypeVein, g, p, Msg.SetOpenWithScope { scope: vein.core.OpenWithScope.FileTypeVein })
+            draw_radio_row(mut v, "ow_s4", "Across macOS (System Default)", scope == vein.core.OpenWithScope.SystemDefault, g, p, Msg.SetOpenWithScope { scope: vein.core.OpenWithScope.SystemDefault })
+        }
+        modal_btns(mut v, "ow", "Open", Msg.SubmitOpenWith, g, p)
+    }
+    consume_modal_card_clicks(mut v)
+}
+
+priv fn draw_open_with_app_row(mut v: ui.View<Msg>, i: u64, app: vein.core.InstalledApp, sel: bool, g: bool, p: Palette, bw: f32) {
+    let row_st = v.style(ui.Style {
+        bg: .Some(if sel { p.surface_selected } else { ui.Color.clear() })
+        hover_bg: .Some(if sel { p.surface_selected } else { p.surface_hover })
+        radius: R_SM
+        pad: ui.Insets.xy(10.0, 7.0)
+    })
+    let name_st = v.style(ui.Style { color: .Some(p.ink), font: ui_font(12.5, if sel { 2u8 } else { 1u8 }, g) })
+    let rec_st = v.style(ui.Style { bg: .Some(p.accent_soft), color: .Some(p.accent), radius: R_XS, pad: ui.Insets.xy(6.0, 2.0), font: ui_font(10.5, 1u8, g) })
+    v.row("ow_a$i", ui.Box { w: .Fill, h: .Hug, gap: SP_3, align: .Center, style: row_st }) { mut v =>
+        v.on_click(Msg.SelectOpenWithApp { app: app.path.clone() })
+        v.describe(if sel { ui.SELECTED | ui.SELECTABLE } else { ui.SELECTABLE }, app.name.clone())
+        v.system_symbol("ow_ai$i", "app.dashed", 15.0, 14.0, 1u8, ui.IconTint.Color { color: p.ink_subtle })
+        v.text("ow_an$i", app.name, name_st)
+        v.spacer("ow_asp$i", .Fill, .Fixed { pt: 1.0 })
+        if app.recommended { v.text("ow_ar$i", "Recommended", rec_st) }
+        if sel { v.system_symbol("ow_ack$i", "checkmark", 12.0, 11.0, 2u8, ui.IconTint.Color { color: p.ink }) }
+    }
+}
+
+/// 480pt archive creator: name + filename preview, format, compression level, optional ZIP password.
+priv fn draw_create_archive_modal(
+    st: AppState,
+    sources: Vec<str>,
+    name: str,
+    format: vein.core.ArchiveFormat,
+    level: vein.core.CompressionLevel,
+    encrypt: bool,
+    password: str,
+    p: Palette,
+    bw: f32,
+    ms: MStyles,
+    mut v: ui.View<Msg>
+) {
+    let g = st.has_geist
+    let gm = st.has_geist_mono
+    let lbl_st = v.style(ui.Style { color: .Some(p.ink_muted), font: ui_font(11.5, 1u8, g) })
+    let file_st = v.style(ui.Style { color: .Some(p.ink_subtle), font: mono_font(11.0, false, gm) })
+    let note_st = v.style(ui.Style { color: .Some(p.warn), font: ui_font(11.5, 0u8, g) })
+    let fs = ui.FieldSpec { w: .Fill, h: .Fixed { pt: 34.0 }, style: ms.field }
+    v.col("ca_card", ui.Box { w: .Fixed { pt: 480.0 }, h: .Hug, gap: SP_5, style: ms.card }) { mut v =>
+        v.describe_dialog()
+        modal_header(mut v, "ca_hdr", "Create Archive", "${sources.len()} item(s) selected", ms)
+        v.col("ca_name_c", ui.Box { w: .Fill, h: .Hug, gap: SP_2 }) { mut v =>
+            v.field("arc_name", "Archive name", name, fs, |move s: str| Msg.SetArchiveName { text: move s })
+            v.text("ca_file", "${name}.${vein.core.archive_format_ext(format)}", file_st)
+        }
+        v.text("ca_fmt_l", "Format", lbl_st)
+        v.row("ca_fmt", ui.Box { w: .Fill, h: .Hug, gap: SP_2 }) { mut v =>
+            draw_pill(mut v, "ca_f_zip", ".zip", format == vein.core.ArchiveFormat.Zip, g, p, bw, Msg.SetArchiveFormat { fmt: vein.core.ArchiveFormat.Zip })
+            draw_pill(mut v, "ca_f_tgz", ".tar.gz", format == vein.core.ArchiveFormat.TarGz, g, p, bw, Msg.SetArchiveFormat { fmt: vein.core.ArchiveFormat.TarGz })
+            draw_pill(mut v, "ca_f_tzs", ".tar.zst", format == vein.core.ArchiveFormat.TarZst, g, p, bw, Msg.SetArchiveFormat { fmt: vein.core.ArchiveFormat.TarZst })
+            draw_pill(mut v, "ca_f_tar", ".tar (Uncompressed)", format == vein.core.ArchiveFormat.Tar, g, p, bw, Msg.SetArchiveFormat { fmt: vein.core.ArchiveFormat.Tar })
+        }
+        if format != vein.core.ArchiveFormat.Tar {
+            v.text("ca_lvl_l", "Compression level", lbl_st)
+            v.row("ca_lvl", ui.Box { w: .Fill, h: .Hug, gap: SP_2 }) { mut v =>
+                draw_pill(mut v, "ca_l0", "None (Store)", level == vein.core.CompressionLevel.Store, g, p, bw, Msg.SetArchiveLevel { level: vein.core.CompressionLevel.Store })
+                draw_pill(mut v, "ca_l1", "Fast", level == vein.core.CompressionLevel.Fast, g, p, bw, Msg.SetArchiveLevel { level: vein.core.CompressionLevel.Fast })
+                draw_pill(mut v, "ca_l2", "Balanced", level == vein.core.CompressionLevel.Balanced, g, p, bw, Msg.SetArchiveLevel { level: vein.core.CompressionLevel.Balanced })
+                draw_pill(mut v, "ca_l3", "Maximum", level == vein.core.CompressionLevel.Maximum, g, p, bw, Msg.SetArchiveLevel { level: vein.core.CompressionLevel.Maximum })
+            }
+        }
+        draw_check_row(mut v, "ca_enc", "Encrypt Archive with Password", encrypt, g, p, bw, Msg.ToggleArchiveEncrypt)
+        if encrypt {
+            if format != vein.core.ArchiveFormat.Zip { v.text("ca_enc_note", "Password encryption uses .zip format", note_st) }
+            v.field("arc_pw", "Archive password", password, fs, |move s: str| Msg.SetArchivePassword { text: move s })
+            if !password.is_empty() { draw_strength_meter(mut v, "ca_str", password, false, g, p) }
+        }
+        modal_btns(mut v, "ca", "Create Archive", Msg.SubmitCreateArchive, g, p)
+    }
+    consume_modal_card_clicks(mut v)
+}
+
+/// 480pt extractor: six radio destinations, optional custom folder and ZIP password, Browse Inside.
+priv fn draw_extract_archive_modal(
+    st: AppState,
+    archive_path: str,
+    mode: vein.core.ExtractMode,
+    custom_folder: str,
+    password: str,
+    p: Palette,
+    bw: f32,
+    ms: MStyles,
+    mut v: ui.View<Msg>
+) {
+    let g = st.has_geist
+    let fs = ui.FieldSpec { w: .Fill, h: .Fixed { pt: 34.0 }, style: ms.field }
+    let custom = mode == vein.core.ExtractMode.CustomFolderKeep || mode == vein.core.ExtractMode.CustomFolderDelete
+    v.col("ea_card", ui.Box { w: .Fixed { pt: 480.0 }, h: .Hug, gap: SP_5, style: ms.card }) { mut v =>
+        v.describe_dialog()
+        modal_header(mut v, "ea_hdr", "Extract Archive", vein.core.leaf_name(archive_path), ms)
+        v.col("ea_modes", ui.Box { w: .Fill, h: .Hug, gap: SP_1 }) { mut v =>
+            draw_extract_row(mut v, "ea_m0", "Extract to new folder & keep archive", vein.core.ExtractMode.NewFolderKeep, mode, g, p)
+            draw_extract_row(mut v, "ea_m1", "Extract to new folder & move archive to Trash", vein.core.ExtractMode.NewFolderDelete, mode, g, p)
+            draw_extract_row(mut v, "ea_m2", "Extract to custom folder & keep archive", vein.core.ExtractMode.CustomFolderKeep, mode, g, p)
+            draw_extract_row(mut v, "ea_m3", "Extract to custom folder & move archive to Trash", vein.core.ExtractMode.CustomFolderDelete, mode, g, p)
+            draw_extract_row(mut v, "ea_m4", "Extract into current folder & keep archive", vein.core.ExtractMode.HereKeep, mode, g, p)
+            draw_extract_row(mut v, "ea_m5", "Extract into current folder & move archive to Trash", vein.core.ExtractMode.HereDelete, mode, g, p)
+        }
+        if custom {
+            v.field("ext_dir", "Custom folder name", custom_folder, fs, |move s: str| Msg.SetExtractCustomFolder { text: move s })
+        }
+        v.field("ext_pw", "Password (if encrypted)", password, fs, |move s: str| Msg.SetExtractPassword { text: move s })
+        v.row("ea_btns", ui.Box { w: .Fill, h: .Hug, gap: SP_4, align: .Center }) { mut v =>
+            draw_action_btn(mut v, "ea_browse", "Browse Inside", false, g, p, Msg.BrowseArchive { path: archive_path.clone() })
+            v.spacer("ea_sp", .Fill, .Fixed { pt: 1.0 })
+            draw_action_btn(mut v, "ea_cancel", "Cancel", false, g, p, Msg.CloseModal)
+            draw_action_btn(mut v, "ea_ok", "Extract", true, g, p, Msg.SubmitExtractArchive)
+        }
+    }
+    consume_modal_card_clicks(mut v)
+}
+
+priv fn draw_extract_row(mut v: ui.View<Msg>, key: str, label: str, m: vein.core.ExtractMode, cur: vein.core.ExtractMode, g: bool, p: Palette) {
+    draw_radio_row(mut v, key, label, m == cur, g, p, Msg.SetExtractMode { mode: m })
+}

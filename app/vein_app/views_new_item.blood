@@ -1,0 +1,297 @@
+namespace vein.app
+
+/// 540pt unified New Item sheet: Folder · Document / File · Shortcut (Symlink).
+pub fn draw_new_item_modal(
+    st: AppState,
+    kind: vein.core.NewItemKind,
+    name: str,
+    template_id: str,
+    folder_color: u8,
+    folder_icon: str,
+    target_path: str,
+    p: Palette,
+    bw: f32,
+    ms: MStyles,
+    mut v: ui.View<Msg>
+) {
+    let g = st.has_geist
+    let gm = st.has_geist_mono
+    let cap_st = v.style(ui.Style { color: .Some(p.ink_subtle), font: mono_font(11.0, false, gm) })
+    let fs = ui.FieldSpec { w: .Fill, h: .Fixed { pt: 34.0 }, style: ms.field }
+    let (ok_lbl, ph): (str, str) = match kind {
+        vein.core.NewItemKind.Folder => ("Create Folder", "Folder name")
+        vein.core.NewItemKind.File => ("Create File", "File name")
+        vein.core.NewItemKind.Shortcut => ("Create Shortcut", "Shortcut name")
+    }
+    v.col("ni_card", ui.Box { w: .Fixed { pt: 540.0 }, h: .Hug, gap: SP_5, style: ms.card }) { mut v =>
+        v.describe_dialog()
+        v.row("ni_hdr", ui.Box { w: .Fill, h: .Hug, gap: SP_4, align: .Center, justify: .SpaceBetween }) { mut v =>
+            v.text("ni_t", "New Item", ms.title)
+            ni_kind_switcher(mut v, kind, g, p, bw)
+        }
+        v.field("ni_name", ph, name, fs, |move s: str| Msg.SetNewItemName { name: move s })
+        match kind {
+            vein.core.NewItemKind.Folder => {
+                ni_folder_options(mut v, folder_color, folder_icon, g, p, bw)
+            }
+            vein.core.NewItemKind.File => {
+                v.text("ni_will", "Will create: ${ni_resolved_file_name(name, template_id)}", cap_st)
+                ni_template_picker(mut v, template_id, g, gm, p, bw)
+            }
+            vein.core.NewItemKind.Shortcut => {
+                v.field("ni_target", "/path/to/target", target_path, fs, |move s: str| Msg.SetNewItemTarget { path: move s })
+                v.text_box("ni_note", "Creates a macOS symbolic link pointing to the target file or folder.", .Fill, .Hug, ms.sub)
+            }
+        }
+        modal_btns(mut v, "ni", ok_lbl, Msg.SubmitNewItem, g, p)
+    }
+    consume_modal_card_clicks(mut v)
+}
+
+/// Mirrors `vein.core.create_templated_file`: appends the template extension when it is missing.
+priv fn ni_resolved_file_name(name: str, template_id: str) -> str {
+    let trimmed = name.trim()
+    let base = if trimmed.is_empty() { "Untitled" } else { trimmed }
+    let tid = vein.core.ascii_lower(template_id.trim())
+    for t in vein.core.file_templates() {
+        if t.id != tid || t.ext.is_empty() { continue }
+        let suffix = ".${t.ext}"
+        if vein.core.ascii_lower(base).ends_with(suffix) { return base.clone() }
+        return "$base$suffix"
+    }
+    base.clone()
+}
+
+/// 3-way segmented control inside a recessed track.
+priv fn ni_kind_switcher(mut v: ui.View<Msg>, kind: vein.core.NewItemKind, g: bool, p: Palette, bw: f32) {
+    let track = v.style(ui.Style { bg: .Some(p.surface), border: .Some(p.hairline), border_w: bw, radius: R_MD, pad: ui.Insets.all(2.0) })
+    v.row("ni_seg", ui.Box { w: .Hug, h: .Hug, gap: SP_1, align: .Center, style: track }) { mut v =>
+        ni_seg(mut v, "ni_seg_folder", "Folder", kind == vein.core.NewItemKind.Folder, g, p, Msg.SetNewItemKind { kind: vein.core.NewItemKind.Folder })
+        ni_seg(mut v, "ni_seg_file", "Document / File", kind == vein.core.NewItemKind.File, g, p, Msg.SetNewItemKind { kind: vein.core.NewItemKind.File })
+        ni_seg(mut v, "ni_seg_link", "Shortcut (Symlink)", kind == vein.core.NewItemKind.Shortcut, g, p, Msg.SetNewItemKind { kind: vein.core.NewItemKind.Shortcut })
+    }
+}
+
+priv fn ni_seg(mut v: ui.View<Msg>, key: str, label: str, on: bool, g: bool, p: Palette, move msg: Msg) {
+    let seg_st = v.style(ui.Style {
+        bg: .Some(if on { p.surface_active } else { ui.Color.clear() })
+        hover_bg: .Some(if on { p.surface_active } else { p.surface_hover })
+        radius: R_SM
+        pad: ui.Insets.xy(10.0, 4.0)
+    })
+    let txt = v.style(ui.Style { color: .Some(if on { p.ink } else { p.ink_muted }), font: ui_font(12.0, if on { 1u8 } else { 0u8 }, g) })
+    v.row(key, ui.Box { w: .Hug, h: .Hug, align: .Center, justify: .Center, style: seg_st }) { mut v =>
+        v.on_click(move msg)
+        v.describe(if on { ui.SELECTED | ui.SELECTABLE } else { ui.SELECTABLE }, label)
+        v.text("${key}_t", label, txt)
+    }
+}
+
+/// Optional folder colour swatches (0 = none) and quick SF Symbol icons.
+priv fn ni_folder_options(mut v: ui.View<Msg>, folder_color: u8, folder_icon: str, g: bool, p: Palette, bw: f32) {
+    let lbl_st = v.style(ui.Style { color: .Some(p.ink_muted), font: ui_font(11.5, 1u8, g) })
+    v.text("ni_col_l", "Color (optional)", lbl_st)
+    v.row("ni_sw", ui.Box { w: .Fill, h: .Fixed { pt: 24.0 }, gap: SP_3, align: .Center }) { mut v =>
+        for idx in 0u8..8u8 {
+            let sel = folder_color == idx
+            let ring = v.style(ui.Style { corners: ui.CornerShape.Capsule, border: if sel { .Some(p.ink) } else { .None }, border_w: if sel { 2.0 } else { 0.0 } })
+            let dot = v.style(ui.Style { bg: .Some(folder_tint_color(p, idx)), corners: ui.CornerShape.Capsule })
+            v.row("ni_sw_$idx", ui.Box { w: .Fixed { pt: 22.0 }, h: .Fixed { pt: 22.0 }, align: .Center, justify: .Center, style: ring }) { mut v =>
+                v.on_click(Msg.SetNewItemFolderColor { color: idx })
+                v.describe(if sel { ui.SELECTED | ui.SELECTABLE } else { ui.SELECTABLE }, vein.core.folder_color_name(idx))
+                if idx == 0u8 {
+                    v.system_symbol("ni_swn", "slash.circle", 16.0, 15.5, 0u8, ui.IconTint.Color { color: p.ink_faint })
+                } else {
+                    v.rect("ni_swd_$idx", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, style: dot })
+                }
+            }
+        }
+    }
+    v.text("ni_ico_l", "Icon (optional)", lbl_st)
+    let tint = if folder_color > 0u8 { folder_tint_color(p, folder_color) } else { p.icon_folder }
+    let icons: Vec<(str, str)> = [
+        ("", "Default"),
+        ("folder.fill", "Folder"),
+        ("hammer.fill", "Build"),
+        ("doc.text.fill", "Docs"),
+        ("photo.fill", "Photos"),
+        ("star.fill", "Star"),
+        ("lock.fill", "Private"),
+    ]
+    v.row("ni_icons", ui.Box { w: .Fill, h: .Hug, gap: SP_2 }) { mut v =>
+        for i in 0u64..icons.len() {
+            let it = icons[i]
+            let sel = folder_icon.trim() == it.0
+            let sym = if it.0.is_empty() { "folder" } else { it.0.clone() }
+            let chip = v.style(ui.Style {
+                bg: .Some(if sel { p.surface_active } else { ui.Color.clear() })
+                hover_bg: .Some(if sel { p.surface_active } else { p.surface_hover })
+                border: .Some(if sel { p.border_strong } else { p.hairline })
+                border_w: bw
+                radius: R_SM
+                pad: ui.Insets.xy(8.0, 4.0)
+            })
+            let txt = v.style(ui.Style { color: .Some(if sel { p.ink } else { p.ink_muted }), font: ui_font(11.5, if sel { 1u8 } else { 0u8 }, g) })
+            v.row("ni_ic_$i", ui.Box { w: .Hug, h: .Hug, gap: SP_2, align: .Center, style: chip }) { mut v =>
+                v.on_click(Msg.SetNewItemFolderIcon { icon: it.0.clone() })
+                v.describe(if sel { ui.SELECTED | ui.SELECTABLE } else { ui.SELECTABLE }, it.1.clone())
+                v.system_symbol("ni_ic_s$i", sym, 12.0, 11.5, 1u8, ui.IconTint.Color { color: if sel { tint } else { p.ink_subtle } })
+                v.text("ni_ic_t$i", it.1, txt)
+            }
+        }
+    }
+}
+
+/// Grouped template chips (Documents · Data · Web & Code), four per line.
+priv fn ni_template_picker(mut v: ui.View<Msg>, template_id: str, g: bool, gm: bool, p: Palette, bw: f32) {
+    let lbl_st = v.style(ui.Style { color: .Some(p.ink_muted), font: ui_font(11.5, 1u8, g) })
+    let tmpls = vein.core.file_templates()
+    let groups = ["Documents", "Data", "Web & Code"]
+    let sel_id = vein.core.ascii_lower(template_id.trim())
+    v.col("ni_tpl", ui.Box { w: .Fill, h: .Hug, gap: SP_3 }) { mut v =>
+        for gi in 0u64..groups.len() {
+            let cat = groups[gi]
+            let items: Vec<vein.core.FileTemplate> = []
+            for t in tmpls { if t.category == cat { items.push(t.clone()) } }
+            if items.is_empty() { continue }
+            v.text("ni_tg_$gi", cat, lbl_st)
+            let rows = (items.len() + 3u64) / 4u64
+            for r in 0u64..rows {
+                v.row("ni_tr_${gi}_$r", ui.Box { w: .Fill, h: .Hug, gap: SP_2 }) { mut v =>
+                    for c in 0u64..4u64 {
+                        let i = r * 4u64 + c
+                        if i >= items.len() {
+                            v.spacer("ni_tsp_${gi}_$i", .Fill, .Fixed { pt: 1.0 })
+                        } else {
+                            ni_template_chip(mut v, items[i], items[i].id == sel_id, g, gm, p, bw)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn ni_template_chip(mut v: ui.View<Msg>, tmpl: vein.core.FileTemplate, sel: bool, g: bool, gm: bool, p: Palette, bw: f32) {
+    let key = "ni_tc_${tmpl.id}"
+    let chip = v.style(ui.Style {
+        bg: .Some(if sel { p.surface_active } else { ui.Color.clear() })
+        hover_bg: .Some(if sel { p.surface_active } else { p.surface_hover })
+        border: .Some(if sel { p.border_strong } else { p.hairline })
+        border_w: bw
+        radius: R_SM
+        pad: ui.Insets.xy(6.0, 5.0)
+    })
+    let badge = v.style(ui.Style {
+        bg: .Some(if sel { p.accent_soft } else { p.surface })
+        color: .Some(if sel { p.accent } else { p.ink_subtle })
+        radius: R_XS
+        pad: ui.Insets.xy(4.0, 1.0)
+        font: mono_font(9.5, true, gm)
+    })
+    let txt = v.style(ui.Style { color: .Some(if sel { p.ink } else { p.ink_muted }), font: ui_font(11.5, if sel { 1u8 } else { 0u8 }, g) })
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: SP_3, align: .Center, style: chip }) { mut v =>
+        v.on_click(Msg.SetNewItemTemplate { template_id: tmpl.id.clone() })
+        v.describe(if sel { ui.SELECTED | ui.SELECTABLE } else { ui.SELECTABLE }, "${tmpl.label} (.${tmpl.ext})")
+        v.text("${key}_b", tmpl.badge, badge)
+        v.text("${key}_t", fit_label(tmpl.label, 76.0, 11.5), txt)
+    }
+}
+
+/// 380pt password prompt for encrypted archives. Wrong password shakes the field and turns it `danger`.
+pub fn draw_archive_password_modal(
+    st: AppState,
+    archive_path: str,
+    inner_path: str,
+    password: str,
+    error: str,
+    p: Palette,
+    bw: f32,
+    ms: MStyles,
+    mut v: ui.View<Msg>
+) {
+    let g = st.has_geist
+    let shake: f32 = if st.vault_shake_frames > 0u64 { if st.vault_shake_frames % 2u64 == 0u64 { 6.0 } else { 0.0 } } else { 0.0 }
+    let has_err = !error.is_empty()
+    let pw_st = v.style(ui.Style {
+        bg: .Some(p.surface)
+        border: .Some(if has_err { p.danger } else { p.border_strong })
+        border_w: if has_err { 1.5 } else { bw }
+        color: .Some(p.ink)
+        radius: R_SM
+        pad: ui.Insets { left: 11.0 + shake, top: 8.0, right: 11.0, bottom: 8.0 }
+        font: ui_font(13.0, 0u8, g)
+    })
+    let err_st = v.style(ui.Style { color: .Some(p.danger), font: ui_font(12.0, 0u8, g) })
+    let title_st = v.style(ui.Style { text_align: .Some(ui.TextAlign.Center), color: .Some(p.ink), font: ui_font(15.0, 2u8, g) })
+    let sub_st = v.style(ui.Style { text_align: .Some(ui.TextAlign.Center), color: .Some(p.ink_muted), font: ui_font(12.0, 0u8, g) })
+    let target = if inner_path.is_empty() { vein.core.leaf_name(archive_path) } else { vein.core.leaf_name(inner_path) }
+    v.col("apw_card", ui.Box { w: .Fixed { pt: 380.0 }, h: .Hug, gap: SP_5, align: .Center, style: ms.card }) { mut v =>
+        v.describe_dialog()
+        v.system_symbol("apw_lock", "lock.doc.fill", 28.0, 26.0, 1u8, ui.IconTint.Color { color: p.ink_subtle })
+        v.text("apw_t", "Encrypted Archive", title_st)
+        v.text_box("apw_sub", "This archive is encrypted. Enter the password to view $target.", .Fill, .Hug, sub_st)
+        v.field("apw_in", "Password", password, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 32.0 }, style: pw_st }, |move s: str| Msg.SetArchivePromptPassword { text: move s })
+        if has_err { v.text_box("apw_err", error, .Fill, .Hug, err_st) }
+        modal_btns(mut v, "apw", "Unlock & Open", Msg.SubmitArchivePromptPassword, g, p)
+    }
+    consume_modal_card_clicks(mut v)
+}
+
+/// 420pt destructive confirmation for Shift-Delete: bypasses Trash.
+pub fn draw_confirm_permanent_delete_modal(
+    st: AppState,
+    paths: Vec<str>,
+    p: Palette,
+    bw: f32,
+    ms: MStyles,
+    mut v: ui.View<Msg>
+) {
+    let g = st.has_geist
+    let gm = st.has_geist_mono
+    let n = paths.len()
+    let file_st = v.style(ui.Style { color: .Some(p.ink), font: mono_font(11.5, false, gm) })
+    let warn_box = v.style(ui.Style { bg: .Some(p.danger_soft), border: .Some(color_alpha(p.danger, 0.35)), border_w: bw, radius: R_SM, pad: ui.Insets.xy(12.0, 9.0) })
+    let warn_txt = v.style(ui.Style { color: .Some(p.danger), font: ui_font(12.0, 1u8, g) })
+    let msg = if n == 1u64 { "The following item will be deleted immediately:" } else { "The following $n items will be deleted immediately:" }
+    let shown = if n > 3u64 { 3u64 } else { n }
+    v.col("pdel_card", ui.Box { w: .Fixed { pt: 420.0 }, h: .Hug, gap: SP_5, style: ms.card }) { mut v =>
+        v.describe_dialog()
+        v.row("pdel_hdr", ui.Box { w: .Fill, h: .Hug, gap: SP_4, align: .Center }) { mut v =>
+            v.system_symbol("pdel_ico", "exclamationmark.triangle.fill", 22.0, 21.0, 1u8, ui.IconTint.Color { color: p.danger })
+            v.text("pdel_t", "Delete Permanently?", ms.title)
+        }
+        v.text_box("pdel_msg", msg, .Fill, .Hug, ms.sub)
+        v.col("pdel_list", ui.Box { w: .Fill, h: .Hug, gap: SP_1 }) { mut v =>
+            for i in 0u64..shown {
+                v.text("pdel_f$i", "• ${fit_label(vein.core.leaf_name(paths[i]), 340.0, 11.5)}", file_st)
+            }
+            if n > shown { v.text("pdel_more", "… and ${n - shown} more", ms.sub) }
+        }
+        v.row("pdel_warn", ui.Box { w: .Fill, h: .Hug, gap: SP_3, align: .Center, style: warn_box }) { mut v =>
+            v.system_symbol("pdel_wi", "trash.slash", 13.0, 12.5, 1u8, ui.IconTint.Color { color: p.danger })
+            v.text_box("pdel_wt", "This bypasses Trash and cannot be undone.", .Fill, .Hug, warn_txt)
+        }
+        v.row("pdel_btns", ui.Box { w: .Fill, h: .Hug, gap: SP_4, justify: .End }) { mut v =>
+            draw_action_btn(mut v, "pdel_cancel", "Cancel", false, g, p, Msg.CloseModal)
+            pdel_danger_btn(mut v, g, p)
+        }
+    }
+    consume_modal_card_clicks(mut v)
+}
+
+priv fn pdel_danger_btn(mut v: ui.View<Msg>, g: bool, p: Palette) {
+    let btn = v.style(ui.Style {
+        bg: .Some(p.danger)
+        hover_bg: .Some(color_alpha(p.danger, 0.85))
+        pressed_opacity: .Some(0.84)
+        radius: R_SM
+        pad: ui.Insets.xy(12.0, 6.0)
+    })
+    let txt = v.style(ui.Style { color: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 1.0)), font: ui_font(12.5, 2u8, g) })
+    v.row("pdel_ok", ui.Box { w: .Hug, h: .Fixed { pt: CTRL_H }, align: .Center, justify: .Center, style: btn }) { mut v =>
+        v.on_click(Msg.ConfirmPermanentDelete)
+        v.describe(ui.SELECTABLE, "Delete Permanently")
+        v.text("pdel_ok_t", "Delete Permanently", txt)
+    }
+}

@@ -1,0 +1,2357 @@
+namespace vein.app
+
+/// Vein v2 UI — T3 Code-caliber native macOS Finder replacement:
+/// - Zero-box flat design language: space + alpha hairlines, neutral sidebar selection, Title Case labels
+/// - Single 40pt titlebar with always-visible tab strip (>=1 tab), `+` after last tab, middle-click close,
+///   drag reorder & vertical tear-off detach into new windows, completely empty top-right drag zone
+/// - Left sidebar with top search field, Vault section, volume free space, scroll-fade edges, and 40pt bottom dock
+/// - Folders-only 40pt Content Toolbar with breadcrumbs, git chip, selection summary, 2-view toggle & Gallery zoom slider
+/// - Calm list-first Home with Continue, Pinned, dirty-first Repositories, and Storage capacity bars
+/// - Virtualized Details view with configurable Owner/Permissions & human date formats + empty-space click deselect
+/// - Borderless 1-line Gallery view with width-aware extension-preserving middle truncation
+/// - Emil Kowalski frequency-gated motion (zero keyboard lag, <=250ms enters)
+pub fn draw_app(st: AppState, mut v: ui.View<Msg>) {
+    let p = active_palette(st)
+    let prefs = current_view_prefs(st)
+    let disp_mode = effective_display_mode(st)
+    let dm = vein.core.density_metrics(prefs.density)
+    let bw: f32 = if p.is_high_contrast { 1.5 } else { 1.0 }
+
+    // Global always-on shortcuts
+    v.key(ui.KeyIn.Char { ch: 107u32 }, ui.Mods { cmd: true }, Msg.OpenPalette { mode: PaletteMode.Commands }) // Cmd+K
+    v.key(ui.KeyIn.Char { ch: 102u32 }, ui.Mods { cmd: true }, Msg.OpenPalette { mode: PaletteMode.Search })   // Cmd+F
+    v.key(ui.KeyIn.Char { ch: 44u32 }, ui.Mods { cmd: true }, Msg.OpenSettings { tab: SettingsTab.Appearance }) // Cmd+,
+    v.key(ui.KeyIn.Char { ch: 105u32 }, ui.Mods { cmd: true }, Msg.ToggleInspector)                            // Cmd+I
+    v.key(ui.KeyIn.Char { ch: 115u32 }, ui.Mods { cmd: true, shift: true }, Msg.ToggleSidebar)                 // Cmd+Shift+S
+    v.key(ui.KeyIn.Char { ch: 108u32 }, ui.Mods { cmd: true }, Msg.OpenGoToPathModal)                          // Cmd+L
+    v.key(ui.KeyIn.Char { ch: 116u32 }, ui.Mods { cmd: true }, Msg.NewTab { path: "vein://start" })            // Cmd+T
+    v.key(ui.KeyIn.Char { ch: 119u32 }, ui.Mods { cmd: true }, Msg.CloseTab { idx: st.active_tab })            // Cmd+W
+    v.key(ui.KeyIn.Char { ch: 119u32 }, ui.Mods { cmd: true, shift: true }, Msg.NewWindow { path: "" })        // Cmd+Shift+W
+    v.key(ui.KeyIn.Char { ch: 92u32 }, ui.Mods { cmd: true }, Msg.ToggleSplitView)                             // Cmd+\
+    v.key(ui.KeyIn.Char { ch: 112u32 }, ui.Mods { cmd: true, shift: true }, Msg.TogglePrivacyMode)             // Cmd+Shift+P
+
+    // Escape cascade: menus -> modal -> clear selection
+    let esc_msg = if st.tab_context_menu.is_some() || st.context_menu.is_some() {
+        Msg.CloseContextMenu
+    } else if st.insp_menu_open {
+        Msg.CloseInspMenu
+    } else if st.modal != ModalKind.None {
+        Msg.CloseModal
+    } else if selected_count(st) > 0u64 {
+        Msg.ClearSelection
+    } else {
+        Msg.Noop
+    }
+    v.key(ui.KeyIn.Escape, ui.Mods {}, esc_msg)
+
+    if st.modal == ModalKind.None {
+        v.key(ui.KeyIn.Char { ch: 110u32 }, ui.Mods { cmd: true }, Msg.OpenNewItemModal { kind: vein.core.NewItemKind.Folder }) // Cmd+N
+        v.key(ui.KeyIn.Char { ch: 110u32 }, ui.Mods { cmd: true, shift: true }, Msg.OpenNewItemModal { kind: vein.core.NewItemKind.File }) // Cmd+Shift+N
+        v.key(ui.KeyIn.Char { ch: 97u32 }, ui.Mods { cmd: true }, Msg.SelectAll)                                   // Cmd+A
+        v.key(ui.KeyIn.Char { ch: 105u32 }, ui.Mods { cmd: true, shift: true }, Msg.InvertSelection)               // Cmd+Shift+I
+        v.key(ui.KeyIn.Char { ch: 120u32 }, ui.Mods { cmd: true }, Msg.CutSelected)                                // Cmd+X
+        v.key(ui.KeyIn.Char { ch: 99u32 }, ui.Mods { cmd: true }, Msg.CopySelected)                                // Cmd+C
+        v.key(ui.KeyIn.Char { ch: 118u32 }, ui.Mods { cmd: true }, Msg.PasteHere)                                  // Cmd+V
+        v.key(ui.KeyIn.Char { ch: 122u32 }, ui.Mods { cmd: true }, Msg.UndoLast)                                   // Cmd+Z
+        v.key(ui.KeyIn.Char { ch: 114u32 }, ui.Mods { cmd: true }, Msg.Refresh)                                    // Cmd+R
+        v.key(ui.KeyIn.Char { ch: 49u32 }, ui.Mods { cmd: true }, Msg.SetViewMode { mode: vein.core.ViewMode.Details }) // Cmd+1
+        v.key(ui.KeyIn.Char { ch: 50u32 }, ui.Mods { cmd: true }, Msg.SetViewMode { mode: vein.core.ViewMode.Gallery }) // Cmd+2
+        v.key(ui.KeyIn.Char { ch: 46u32 }, ui.Mods { cmd: true, shift: true }, Msg.ToggleHidden)                   // Cmd+Shift+.
+        v.key(ui.KeyIn.Backspace, ui.Mods { cmd: true }, Msg.TrashSelected)                                        // Cmd+Backspace
+        v.key(ui.KeyIn.Backspace, ui.Mods { cmd: true, shift: true }, Msg.RequestPermanentDeleteSelected)          // Cmd+Shift+Backspace
+        v.key(ui.KeyIn.Up, ui.Mods { cmd: true }, Msg.GoParent)                                                    // Cmd+Up
+        v.key(ui.KeyIn.F { n: 2u8 }, ui.Mods {}, Msg.OpenRenameModal)                                              // F2
+
+        if disp_mode == vein.core.ViewMode.Gallery && !is_on_start(st) {
+            v.key(ui.KeyIn.Char { ch: 45u32 }, ui.Mods { cmd: true }, Msg.StepGalleryColumns { delta: -1i64 })     // Cmd+-
+            v.key(ui.KeyIn.Char { ch: 61u32 }, ui.Mods { cmd: true }, Msg.StepGalleryColumns { delta: 1i64 })      // Cmd+=
+            let gcols = gallery_cols_for_state(st).to_i64()
+            v.key(ui.KeyIn.Left, ui.Mods {}, Msg.MoveSelection { delta: -1i64 })
+            v.key(ui.KeyIn.Right, ui.Mods {}, Msg.MoveSelection { delta: 1i64 })
+            v.key(ui.KeyIn.Up, ui.Mods {}, Msg.MoveSelectionGridRow { delta_rows: -1i64 })
+            v.key(ui.KeyIn.Down, ui.Mods {}, Msg.MoveSelectionGridRow { delta_rows: 1i64 })
+            v.key(ui.KeyIn.Left, ui.Mods { shift: true }, Msg.ExtendSelection { delta: -1i64 })
+            v.key(ui.KeyIn.Right, ui.Mods { shift: true }, Msg.ExtendSelection { delta: 1i64 })
+            v.key(ui.KeyIn.Up, ui.Mods { shift: true }, Msg.ExtendSelection { delta: -gcols })
+            v.key(ui.KeyIn.Down, ui.Mods { shift: true }, Msg.ExtendSelection { delta: gcols })
+        } else {
+            v.key(ui.KeyIn.Up, ui.Mods {}, Msg.MoveSelection { delta: -1i64 })
+            v.key(ui.KeyIn.Down, ui.Mods {}, Msg.MoveSelection { delta: 1i64 })
+            v.key(ui.KeyIn.Up, ui.Mods { shift: true }, Msg.ExtendSelection { delta: -1i64 })
+            v.key(ui.KeyIn.Down, ui.Mods { shift: true }, Msg.ExtendSelection { delta: 1i64 })
+            v.key(ui.KeyIn.Left, ui.Mods {}, Msg.GoParent)
+            v.key(ui.KeyIn.Right, ui.Mods {}, Msg.ActivateSelected)
+        }
+        v.key(ui.KeyIn.Home, ui.Mods {}, Msg.SelectFirst)
+        v.key(ui.KeyIn.End, ui.Mods {}, Msg.SelectLast)
+        v.key(ui.KeyIn.PageUp, ui.Mods {}, Msg.PageSelection { delta_pages: -1i64 })
+        v.key(ui.KeyIn.PageDown, ui.Mods {}, Msg.PageSelection { delta_pages: 1i64 })
+        v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.ActivateSelected)
+        v.key(ui.KeyIn.Space, ui.Mods {}, Msg.OpenUniversalPreview)
+        v.key(ui.KeyIn.Backspace, ui.Mods {}, Msg.GoParent)
+    }
+
+    let root_style = v.style(ui.Style { bg: .Some(p.canvas), color: .Some(p.ink) })
+    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root_style }) { mut v =>
+        v.col("shell", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            draw_header_bar(st, p, bw, mut v)
+            draw_workspace(st, p, prefs, disp_mode, dm, bw, mut v)
+        }
+        draw_hover_tip_chip(st, p, bw, mut v)
+        draw_floating_toast(st, p, bw, mut v)
+        draw_insp_action_menu(st, p, bw, mut v)
+        draw_tab_context_menu(st, p, bw, mut v)
+        draw_custom_context_menu(st, p, bw, mut v)
+        draw_modal_overlay(st, p, bw, mut v)
+    }
+}
+
+/// Returns reserved right-hand padding for scrollable panes so overlay scrollbars NEVER
+/// collide with cards, checkmarks, or right-aligned metadata columns.
+pub fn scroll_gutter(st: AppState) -> f32 {
+    match current_view_prefs(st).scrollbar_mode {
+        vein.core.ScrollbarMode.Always => 14.0
+        vein.core.ScrollbarMode.Auto => 4.0
+        vein.core.ScrollbarMode.Hidden => 0.0
+    }
+}
+
+/// Renders shadcn-style smooth GPU top/bottom scroll-fade edges inside a `v.stack`
+/// wrapping a scroll container. Place BEFORE `draw_overlay_scrollbar`.
+pub fn draw_scroll_fades(
+    mut v: ui.View<Msg>,
+    key: str,
+    pane_bg: ui.Color,
+    scroll_y: f32,
+    vh: f32,
+    content_h: f32,
+    fade_h: f32,
+    reduced: bool
+) {
+    let show_top = scroll_y > 4.0
+    let show_bot = content_h > vh + 8.0 && (scroll_y + vh) < (content_h - 4.0)
+    if !show_top && !show_bot { return }
+    let tr = motion_tr(reduced, M_HOVER, true)
+    let wrap_st = v.style(ui.Style { blocks_input: false })
+    v.col("${key}_fades", ui.Box { w: .Fill, h: .Fill, justify: .SpaceBetween, style: wrap_st }) { mut v =>
+        if show_top {
+            let top_st = v.style(ui.Style {
+                blocks_input: false
+                transition: tr
+                gradient: .Some(ui.Gradient { from: pane_bg, to: color_alpha(pane_bg, 0.0), vertical: true })
+            })
+            v.rect("${key}_ft", ui.Box { w: .Fill, h: .Fixed { pt: fade_h }, style: top_st })
+        } else {
+            v.spacer("${key}_ft0", .Fill, .Fixed { pt: 1.0 })
+        }
+        if show_bot {
+            let bot_st = v.style(ui.Style {
+                blocks_input: false
+                transition: tr
+                gradient: .Some(ui.Gradient { from: color_alpha(pane_bg, 0.0), to: pane_bg, vertical: true })
+            })
+            v.rect("${key}_fb", ui.Box { w: .Fill, h: .Fixed { pt: fade_h }, style: bot_st })
+        } else {
+            v.spacer("${key}_fb0", .Fill, .Fixed { pt: 1.0 })
+        }
+    }
+}
+
+/// Unified 40pt Titlebar:
+/// - Traffic light clearance (82pt) -> Sidebar toggle -> Back/Forward -> Always-visible Tab Strip (>=1 tab) + `+`
+/// - Middle-click closes tab (on mouse-up); drag reorders tabs & vertical tear-off detaches to new window
+/// - Top-right is completely EMPTY (clean macOS window drag zone)
+priv fn draw_header_bar(
+    st: AppState,
+    p: Palette,
+    bw: f32,
+    mut v: ui.View<Msg>
+) {
+    let g = st.has_geist
+    let reduced = st.engine.config.view.reduced_motion
+    let tab = active_tab(st)
+    let can_back = tab.history_idx > 0u64
+    let can_fwd = tab.history_idx + 1u64 < tab.history.len()
+    let can_up = !is_on_start(st) && tab.path != "/"
+
+    let bar_style = v.style(ui.Style {
+        bg: .Some(p.chrome)
+        pad: ui.Insets { left: 0.0, top: 0.0, right: SP_5, bottom: 0.0 }
+    })
+    let div_style = v.style(ui.Style { bg: .Some(p.hairline) })
+
+    v.col("hdr_wrap", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.row("header", ui.Box { w: .Fill, h: .Fixed { pt: TITLEBAR_H }, gap: SP_2, align: .Center, style: bar_style }) { mut v =>
+            // 82pt leading clearance for macOS close/minimize/zoom traffic lights
+            v.spacer("tl_clearance", .Fixed { pt: 82.0 }, .Fixed { pt: 1.0 })
+
+            draw_icon_btn_tip(mut v, "hdr_sb", "sidebar.left", "Toggle Sidebar  ⌘⇧S", p, st.show_sidebar, true, reduced, Msg.ToggleSidebar)
+            v.spacer("hdr_sp1", .Fixed { pt: SP_1 }, .Fixed { pt: 1.0 })
+            draw_nav_arrow_btn(mut v, "nav_back", "chevron.left", "Back", can_back, p, reduced, Msg.GoBack)
+            draw_nav_arrow_btn(mut v, "nav_fwd", "chevron.right", "Forward", can_fwd, p, reduced, Msg.GoForward)
+            draw_nav_arrow_btn(mut v, "nav_up", "arrow.up", "Enclosing Folder  ⌘↑", can_up, p, reduced, Msg.GoParent)
+            v.spacer("hdr_sp2", .Fixed { pt: SP_4 }, .Fixed { pt: 1.0 })
+
+            // Always-visible tab strip (>= 1 tab) + `+` right after the last tab!
+            v.row("inline_tabs", ui.Box { w: .Hug, h: .Fixed { pt: CTRL_H }, gap: SP_1, align: .Center }) { mut v =>
+                let shown = if st.tabs.len() > 8u64 { 8u64 } else { st.tabs.len() }
+                let single_tab = st.tabs.len() <= 1u64
+                for i in 0u64..shown {
+                    let t = st.tabs[i]
+                    let is_act = i == st.active_tab
+                    let is_dragging = st.drag_tab_idx == .Some(i)
+                    let tab_bg = if is_dragging { p.surface_elevated } else if is_act { p.surface_active } else { ui.Color.clear() }
+                    let pill_st = v.style(ui.Style {
+                        bg: .Some(tab_bg)
+                        hover_bg: .Some(if is_dragging { p.surface_elevated } else if is_act { p.surface_active } else { p.surface_hover })
+                        border: if is_dragging { .Some(color_alpha(p.accent, 0.75)) } else { .None }
+                        border_w: if is_dragging { 1.0 } else { 0.0 }
+                        radius: R_SM
+                        opacity: if is_dragging { 0.92 } else { 1.0 }
+                        transition: motion_tr(reduced, M_HOVER, true)
+                        pad: ui.Insets.xy(10.0, 0.0)
+                    })
+                    let lbl_st = v.style(ui.Style {
+                        color: .Some(if is_act { p.ink } else { p.ink_muted })
+                        font: ui_font(12.0, if is_act { 1u8 } else { 0u8 }, g)
+                    })
+                    let close_st = v.style(ui.Style {
+                        hover_bg: .Some(p.surface_hover)
+                        radius: R_XS
+                        opacity: if is_act { 0.72 } else { 0.0 }
+                        hover_opacity: .Some(1.0)
+                        transition: motion_tr(reduced, M_HOVER, true)
+                    })
+                    let close_t = v.style(ui.Style { color: .Some(p.ink_subtle), font: ui_font(11.0, 1u8, g) })
+                    let title_txt = if st.engine.config.privacy_mode {
+                        redact_path_display(t.title)
+                    } else {
+                        t.title.clone()
+                    }
+                    let tab_sym = if t.path == "vein://start" {
+                        "sparkles"
+                    } else if vein.core.is_inside_vault(t.path, st.engine.config.vault_paths.view_of()).is_some() {
+                        "lock.open.fill"
+                    } else {
+                        "folder"
+                    }
+                    let tab_ico_col = if is_act { p.ink_muted } else { p.ink_subtle }
+
+                    v.row("itab_$i", ui.Box { w: .Hug, min_w: 112.0, max_w: 210.0, h: .Fixed { pt: CTRL_H }, gap: SP_3, align: .Center, style: pill_st }) { mut v =>
+                        v.describe(if is_act { ui.SELECTED | ui.SELECTABLE } else { ui.SELECTABLE }, "Tab $title_txt")
+                        v.on_click(Msg.SelectTab { idx: i })
+                        v.on_input(|move ev: ui.InputEvent| -> ui.Reply<Msg> {
+                            match ev.kind {
+                                ui.InputKind.Down { button: ui.Button.Right, .. } => ui.Reply.Send(Msg.OpenTabContextMenu { idx: i, x: ev.x, y: ev.y })
+                                ui.InputKind.Up { button: ui.Button.Middle, .. } => ui.Reply.Send(Msg.CloseTab { idx: i })
+                                _ => ui.Reply.Pass
+                            }
+                        })
+                        v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+                            match ev.kind {
+                                ui.DragKind.Start => .Some(Msg.BeginTabDrag { idx: i })
+                                ui.DragKind.Move => .Some(Msg.UpdateTabDrag { dx: ev.x - ev.start_x, dy: ev.y - ev.start_y })
+                                ui.DragKind.End | ui.DragKind.Cancel => .Some(Msg.EndTabDrag)
+                            }
+                        })
+                        v.system_symbol("itab_i_$i", tab_sym, 12.0, 11.5, 1u8, ui.IconTint.Color { color: tab_ico_col })
+                        v.text("itabt_$i", fit_label(title_txt, 130.0, 12.0), lbl_st)
+                        v.spacer("itab_sp_$i", .Fill, .Fixed { pt: 1.0 })
+                        if !single_tab {
+                            v.row("itabx_$i", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, align: .Center, justify: .Center, style: close_st }) { mut v =>
+                                v.on_click(Msg.CloseTab { idx: i })
+                                v.describe(ui.SELECTABLE, "Close Tab")
+                                v.text("itabxt_$i", "✕", close_t)
+                            }
+                        }
+                    }
+                }
+
+                // `+` sits directly after the last tab!
+                let plus_st = v.style(ui.Style {
+                    bg: .Some(ui.Color.clear())
+                    hover_bg: .Some(p.surface_hover)
+                    pressed_opacity: .Some(0.82)
+                    radius: R_SM
+                    transition: motion_tr(reduced, M_HOVER, true)
+                })
+                v.row("hdr_newtab", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center, style: plus_st }) { mut v =>
+                    v.on_click(Msg.NewTab { path: "vein://start" })
+                    v.describe(ui.SELECTABLE, "New Tab")
+                    v.system_symbol("hdr_newtab_s", "plus", 12.0, 11.5, 1u8, ui.IconTint.Color { color: p.ink_subtle })
+                }
+                attach_hover_tip(mut v, "hdr_newtab", "New Tab  ⌘T")
+            }
+
+            // Right side of titlebar stays completely EMPTY (clean window drag zone)
+            v.spacer("hdr_drag_zone", .Fill, .Fixed { pt: 1.0 })
+        }
+        v.spacer_styled("hdr_div", .Fill, .Fixed { pt: 1.0 }, div_style)
+    }
+    let _ = bw
+}
+
+priv fn draw_nav_arrow_btn(
+    mut v: ui.View<Msg>,
+    key: str,
+    symbol: str,
+    tip: str,
+    enabled: bool,
+    p: Palette,
+    reduced: bool,
+    move msg: Msg
+) {
+    let st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        hover_bg: if enabled { .Some(p.surface_hover) } else { .None }
+        pressed_opacity: if enabled { .Some(0.82) } else { .None }
+        radius: R_SM
+        transition: motion_tr(reduced, M_HOVER, true)
+    })
+    let col = if enabled { p.ink_subtle } else { p.ink_faint }
+    v.row(key, ui.Box { w: .Fixed { pt: ICON_BTN }, h: .Fixed { pt: ICON_BTN }, align: .Center, justify: .Center, style: st }) { mut v =>
+        if enabled { v.on_click(move msg) }
+        v.describe(ui.SELECTABLE, tip)
+        v.system_symbol("${key}_s", symbol, 12.5, 12.0, 1u8, ui.IconTint.Color { color: col })
+    }
+    if enabled {
+        attach_hover_tip(mut v, key, tip)
+    }
+}
+
+priv fn draw_icon_btn_tip(
+    mut v: ui.View<Msg>,
+    key: str,
+    symbol: str,
+    tip: str,
+    p: Palette,
+    active: bool,
+    neutral_active: bool,
+    reduced: bool,
+    move msg: Msg
+) {
+    let act_bg = if neutral_active { p.surface_active } else { p.accent_soft }
+    let act_col = if neutral_active { p.ink } else { p.accent }
+    let st = v.style(ui.Style {
+        bg: .Some(if active { act_bg } else { ui.Color.clear() })
+        hover_bg: .Some(if active { act_bg } else { p.surface_hover })
+        pressed_opacity: .Some(0.84)
+        radius: R_SM
+        transition: motion_tr(reduced, M_HOVER, true)
+    })
+    v.row(key, ui.Box { w: .Fixed { pt: ICON_BTN }, h: .Fixed { pt: ICON_BTN }, align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(move msg)
+        v.describe(if active { ui.SELECTED | ui.SELECTABLE } else { ui.SELECTABLE }, tip)
+        v.system_symbol("${key}_s", symbol, 13.0, 12.5, if active { 2u8 } else { 1u8 }, ui.IconTint.Color { color: if active { act_col } else { p.ink_muted } })
+    }
+    attach_hover_tip(mut v, key, tip)
+}
+
+pub fn attach_hover_tip(mut v: ui.View<Msg>, target: str, text: str) {
+    let t = target.clone()
+    let s = text.clone()
+    v.on_input(|move ev: ui.InputEvent| -> ui.Reply<Msg> {
+        match ev.kind {
+            ui.InputKind.Move => ui.Reply.Send(Msg.SetHoverTipAt { target: t.clone(), text: s.clone(), x: ev.x, y: ev.y })
+            ui.InputKind.Leave => ui.Reply.Send(Msg.SetHoverTip { text: "" })
+            _ => ui.Reply.Pass
+        }
+    })
+}
+
+/// Interactive macOS-style overlay scrollbar rendered inside a `v.stack` over any scroll pane.
+pub fn draw_overlay_scrollbar(
+    mut v: ui.View<Msg>,
+    key: str,
+    zone: str,
+    scroll_y: f32,
+    viewport_h: f32,
+    content_h: f32,
+    st: AppState,
+    p: Palette
+) {
+    let mode = current_view_prefs(st).scrollbar_mode
+    if mode == vein.core.ScrollbarMode.Hidden { return }
+    if content_h <= viewport_h + 6.0 || viewport_h < 40.0 { return }
+
+    let is_hovered = st.scrollbar_hover_zone == zone
+    let visible = match mode {
+        vein.core.ScrollbarMode.Always => true
+        vein.core.ScrollbarMode.Auto => st.scroll_active_frames > 0u64 || is_hovered
+        vein.core.ScrollbarMode.Hidden => false
+    }
+
+    let most = content_h - viewport_h
+    let pad_y: f32 = 4.0
+    let avail_h = if viewport_h > pad_y * 2.0 + 32.0 { viewport_h - pad_y * 2.0 } else { 32.0 }
+    let raw_thumb = (viewport_h / content_h) * avail_h
+    let thumb_h = if raw_thumb < 28.0 { 28.0 } else if raw_thumb > avail_h - 4.0 { avail_h - 4.0 } else { raw_thumb }
+    let track_h = if avail_h > thumb_h { avail_h - thumb_h } else { 1.0 }
+    let frac = if most > 0.0 { scroll_y / most } else { 0.0 }
+    let clamped_frac = if frac < 0.0 { 0.0 } else if frac > 1.0 { 1.0 } else { frac }
+    let top_off = clamped_frac * track_h
+
+    let rail_wrap = v.style(ui.Style {
+        blocks_input: false
+        pad: ui.Insets { left: 0.0, top: pad_y, right: 3.0, bottom: pad_y }
+    })
+    let hit_w: f32 = 10.0
+    let thumb_w: f32 = if is_hovered { 6.0 } else { 4.5 }
+    let thumb_col = if !visible {
+        ui.Color.clear()
+    } else if is_hovered {
+        color_alpha(p.ink_muted, if p.is_light { 0.56 } else { 0.60 })
+    } else {
+        color_alpha(p.ink_subtle, if p.is_light { 0.34 } else { 0.38 })
+    }
+    let rail_st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        corners: ui.CornerShape.Capsule
+        pad: ui.Insets.xy(2.0, 0.0)
+    })
+    let thumb_st = v.style(ui.Style {
+        bg: .Some(thumb_col)
+        corners: ui.CornerShape.Capsule
+    })
+    let z_hover = zone.clone()
+    let z_drag = zone.clone()
+
+    v.row("${key}_anchor", ui.Box { w: .Fill, h: .Fill, justify: .End, align: .Start, style: rail_wrap }) { mut v =>
+        v.col("${key}_rail", ui.Box { w: .Fixed { pt: hit_w }, h: .Fill, align: .Center, style: rail_st }) { mut v =>
+            if top_off > 0.5 {
+                v.spacer("${key}_top", .Fixed { pt: 1.0 }, .Fixed { pt: top_off })
+            }
+            v.rect("${key}_thumb", ui.Box { w: .Fixed { pt: thumb_w }, h: .Fixed { pt: thumb_h }, style: thumb_st })
+            v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+                match ev.kind {
+                    ui.DragKind.Start => .Some(Msg.BeginScrollDrag { target: z_drag.clone() })
+                    ui.DragKind.Move => .Some(Msg.DragScroll { target: z_drag.clone(), dy: ev.y - ev.start_y, track_h, most })
+                    _ => .None
+                }
+            })
+        }
+        v.on_input(|move ev: ui.InputEvent| -> ui.Reply<Msg> {
+            match ev.kind {
+                ui.InputKind.Move => ui.Reply.Send(Msg.SetScrollbarHover { zone: z_hover.clone() })
+                ui.InputKind.Leave => ui.Reply.Send(Msg.SetScrollbarHover { zone: "" })
+                _ => ui.Reply.Pass
+            }
+        })
+    }
+}
+
+priv fn draw_seg_icon(
+    mut v: ui.View<Msg>,
+    key: str,
+    symbol: str,
+    tip: str,
+    active: bool,
+    p: Palette,
+    reduced: bool,
+    move msg: Msg
+) {
+    let st = v.style(ui.Style {
+        bg: .Some(if active { p.surface_active } else { ui.Color.clear() })
+        hover_bg: .Some(if active { p.surface_active } else { p.surface_hover })
+        radius: R_XS
+        transition: motion_tr(reduced, M_HOVER, true)
+    })
+    v.row(key, ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 22.0 }, align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(move msg)
+        v.describe(if active { ui.SELECTED | ui.SELECTABLE } else { ui.SELECTABLE }, tip)
+        v.system_symbol("${key}_s", symbol, 12.0, 11.5, if active { 2u8 } else { 1u8 }, ui.IconTint.Color { color: if active { p.ink } else { p.ink_subtle } })
+    }
+    attach_hover_tip(mut v, key, tip)
+}
+
+/// 1px hairline visual separator paired with an invisible 6pt drag hit target for crisp pane resizing.
+priv fn draw_resize_sash(
+    mut v: ui.View<Msg>,
+    key: str,
+    a11y: str,
+    visible_line: bool,
+    p: Palette,
+    is_left: bool
+) {
+    let line_st = v.style(ui.Style { bg: .Some(p.hairline) })
+    let hit_st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(color_alpha(p.accent, 0.35))
+    })
+    v.stack("${key}_wrap", ui.Box { w: .Fixed { pt: if visible_line { 1.0 } else { RESIZE_HIT } }, h: .Fill }) { mut v =>
+        if visible_line {
+            v.rect("${key}_line", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: line_st })
+        }
+        v.rect(key, ui.Box { w: .Fixed { pt: RESIZE_HIT }, h: .Fill, style: hit_st })
+        v.describe(ui.SELECTABLE, a11y)
+        if is_left {
+            v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+                match ev.kind {
+                    ui.DragKind.Start => .Some(Msg.BeginResizeSidebar)
+                    ui.DragKind.Move => .Some(Msg.ResizeSidebar { dx: ev.x - ev.start_x })
+                    ui.DragKind.End | ui.DragKind.Cancel => .Some(Msg.EndResizeSidebar)
+                }
+            })
+        } else {
+            v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+                match ev.kind {
+                    ui.DragKind.Start => .Some(Msg.BeginResizeInspector)
+                    ui.DragKind.Move => .Some(Msg.ResizeInspector { dx: ev.x - ev.start_x })
+                    ui.DragKind.End | ui.DragKind.Cancel => .Some(Msg.EndResizeInspector)
+                }
+            })
+        }
+    }
+}
+
+priv fn draw_workspace(
+    st: AppState,
+    p: Palette,
+    prefs: vein.core.ViewPrefs,
+    disp_mode: vein.core.ViewMode,
+    dm: vein.core.DensityMetrics,
+    bw: f32,
+    mut v: ui.View<Msg>
+) {
+    let cur_p = current_path(st)
+    let locked_vault: Option<str> = if cur_p != "vein://start" {
+        let vr = vein.core.is_inside_vault(cur_p, st.engine.config.vault_paths.view_of())
+        match vr {
+            .Some(vroot) => if !is_vault_unlocked(st, vroot) { .Some(vroot) } else { .None }
+            .None => .None
+        }
+    } else {
+        .None
+    }
+
+    v.row("workspace", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        // Left Sidebar — resizable & collapsible down to 0
+        if st.show_sidebar {
+            draw_sidebar(st, p, bw, mut v)
+        }
+        draw_resize_sash(mut v, "left_sash", "Resize Sidebar", st.show_sidebar, p, true)
+
+        // Center Primary Pane
+        v.col("center_pane", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            if !is_on_start(st) {
+                draw_content_toolbar(st, p, prefs, disp_mode, bw, mut v)
+            }
+            if vein.core.is_virtual_archive_uri(cur_p) {
+                if vein.core.parse_archive_uri(cur_p) is .Some(auri) {
+                    draw_archive_bar(st, auri, p, mut v)
+                }
+            }
+            if locked_vault is .Some(vroot) {
+                draw_vault_locked_pane(st, vroot, p, mut v)
+            } else if st.permission_blocked_path is .Some(denied) {
+                draw_permission_gate(denied, st.has_geist, p, bw, mut v)
+            } else if is_on_start(st) {
+                draw_start_dashboard(st, p, bw, mut v)
+            } else if disp_mode == vein.core.ViewMode.Gallery {
+                draw_gallery_view(st, p, prefs, bw, mut v)
+            } else {
+                draw_details_view(st, p, prefs, dm, bw, mut v)
+            }
+        }
+
+        // Optional Dual-Pane Split View (`Cmd+\`)
+        if st.split_open {
+            let split_div = v.style(ui.Style { bg: .Some(p.hairline) })
+            v.spacer_styled("split_div", .Fixed { pt: 1.0 }, .Fill, split_div)
+            draw_split_pane(st, p, dm, bw, mut v)
+        }
+
+        // Right Inspector Sidebar (never shown on Home)
+        if !is_on_start(st) {
+            draw_resize_sash(mut v, "right_sash", "Resize Inspector", st.show_inspector, p, false)
+            if st.show_inspector {
+                draw_inspector(st, p, bw, mut v)
+            }
+        }
+    }
+}
+
+/// Left Sidebar:
+/// - Full-width top Search field (`Search  ⌘K`)
+/// - Scrollable body with Title Case sections (Places, Vault, Storage), neutral selection, scroll fades
+/// - Fixed 40pt bottom utility dock: Split View, Privacy Mode, Inspector, Settings
+priv fn draw_sidebar(st: AppState, p: Palette, bw: f32, mut v: ui.View<Msg>) {
+    let g = st.has_geist
+    let gm = st.has_geist_mono
+    let reduced = st.engine.config.view.reduced_motion
+    let cur = current_path(st)
+
+    let sb_outer = v.style(ui.Style { bg: .Some(p.sidebar) })
+    let srch_wrap = v.style(ui.Style { pad: ui.Insets.all(SP_5) })
+    let srch_st = v.style(ui.Style {
+        bg: .Some(if p.is_light { p.surface } else { rgba(255u8, 255u8, 255u8, 10u8) })
+        hover_bg: .Some(p.surface_hover)
+        border: .Some(p.hairline)
+        hover_border: .Some(p.border_strong)
+        border_w: bw
+        radius: R_SM
+        transition: motion_tr(reduced, M_HOVER, true)
+        pad: ui.Insets.xy(10.0, 0.0)
+    })
+    let srch_ph = v.style(ui.Style { color: .Some(p.ink_subtle), font: ui_font(12.5, 0u8, g) })
+    let srch_kbd = v.style(ui.Style { color: .Some(p.ink_faint), font: mono_font(11.0, false, gm) })
+
+    let sec_style = v.style(ui.Style {
+        color: .Some(p.ink_subtle)
+        font: ui_font(11.0, 1u8, g)
+        pad: ui.Insets { left: 10.0, top: 14.0, right: 6.0, bottom: 4.0 }
+    })
+    let gutter = scroll_gutter(st)
+    let sc_pad = ui.Insets { left: SP_4, top: 0.0, right: SP_4 + gutter, bottom: SP_4 }
+
+    let div_st = v.style(ui.Style { bg: .Some(p.hairline) })
+    let dock_st = v.style(ui.Style { pad: ui.Insets.xy(SP_4, 0.0) })
+
+    let vault_places: Vec<vein.core.Place> = []
+    for pl in st.places {
+        if pl.kind == vein.core.PlaceKind.Vault {
+            vault_places.push(pl.clone())
+        }
+    }
+    let est_sb_h = (st.places.len() + 6u64).to_f32() * 32.0
+
+    v.col("sidebar", ui.Box { w: .Fixed { pt: st.sidebar_w }, h: .Fill, style: sb_outer }) { mut v =>
+        // Top Search Field
+        v.row("sb_search_wrap", ui.Box { w: .Fill, h: .Hug, style: srch_wrap }) { mut v =>
+            v.row("sb_search", ui.Box { w: .Fill, h: .Fixed { pt: CTRL_H }, gap: SP_3, align: .Center, style: srch_st }) { mut v =>
+                v.on_click(Msg.OpenPalette { mode: PaletteMode.Search })
+                v.describe(ui.SELECTABLE, "Search files and commands")
+                v.system_symbol("sb_srch_ico", "magnifyingglass", 12.0, 11.5, 1u8, ui.IconTint.Color { color: p.ink_subtle })
+                v.text("sb_srch_lbl", "Search", srch_ph)
+                v.spacer("sb_srch_sp", .Fill, .Fixed { pt: 1.0 })
+                v.text("sb_srch_kbd", "⌘K", srch_kbd)
+            }
+        }
+
+        // Scrollable Sidebar Tree + Scroll Fades + Overlay Scrollbar
+        v.stack("sb_sc_wrap", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.scroll("sb_scroll", ui.Box { w: .Fill, h: .Fill, gap: SP_1, pad: sc_pad }) { mut v =>
+                // Home top link (ungrouped)
+                for i in 0u64..st.places.len() {
+                    let pl = st.places[i]
+                    if pl.kind == vein.core.PlaceKind.Home {
+                        draw_sidebar_item(mut v, "pl_$i", pl, cur == pl.path, st, p)
+                    }
+                }
+
+                // Places (Title Case)
+                v.text("sb_sec_places", "Places", sec_style)
+                for i in 0u64..st.places.len() {
+                    let pl = st.places[i]
+                    if pl.kind == vein.core.PlaceKind.Personal || pl.kind == vein.core.PlaceKind.Favorite {
+                        draw_sidebar_item(mut v, "pl_$i", pl, cur == pl.path, st, p)
+                    }
+                }
+
+                // Vault (Title Case)
+                v.text("sb_sec_vault", "Vault", sec_style)
+                for i in 0u64..vault_places.len() {
+                    let vp = vault_places[i]
+                    draw_sidebar_vault_item(mut v, "vt_$i", vp, cur == vp.path, st, p)
+                }
+                let nv_row_st = v.style(ui.Style {
+                    hover_bg: .Some(p.surface_hover)
+                    radius: R_SM
+                    transition: motion_tr(reduced, M_HOVER, true)
+                    pad: ui.Insets.xy(8.0, 0.0)
+                })
+                let nv_txt = v.style(ui.Style { color: .Some(p.ink_subtle), font: ui_font(12.5, 0u8, g) })
+                v.row("sb_new_vault", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, gap: SP_4, align: .Center, style: nv_row_st }) { mut v =>
+                    v.on_click(Msg.OpenVaultCreate)
+                    v.describe(ui.SELECTABLE, "New Encrypted Vault")
+                    v.system_symbol("sb_nv_ico", "plus", 12.0, 11.5, 1u8, ui.IconTint.Color { color: p.ink_subtle })
+                    v.text("sb_nv_lbl", "New Vault…", nv_txt)
+                }
+
+                // Storage (Title Case)
+                v.text("sb_sec_storage", "Storage", sec_style)
+                for i in 0u64..st.places.len() {
+                    let pl = st.places[i]
+                    if pl.kind == vein.core.PlaceKind.Volume || pl.kind == vein.core.PlaceKind.Cloud {
+                        draw_sidebar_item(mut v, "st_$i", pl, cur == pl.path, st, p)
+                    }
+                }
+            }
+            draw_scroll_fades(mut v, "sb_fade", p.sidebar, st.scroll_sidebar_y, st.scroll_sidebar_vh, est_sb_h, 24.0, reduced)
+            draw_overlay_scrollbar(mut v, "sb_rail", "sidebar", st.scroll_sidebar_y, st.scroll_sidebar_vh, est_sb_h, st, p)
+        }
+
+        // Fixed 40pt Bottom Utility Dock (Split · Privacy · Inspector · Settings)
+        v.spacer_styled("sb_dock_div", .Fill, .Fixed { pt: 1.0 }, div_st)
+        v.row("sb_dock", ui.Box { w: .Fill, h: .Fixed { pt: TITLEBAR_H }, gap: SP_1, align: .Center, style: dock_st }) { mut v =>
+            draw_icon_btn_tip(mut v, "hdr_split", "rectangle.split.2x1", "Split View  ⌘\\", p, st.split_open, true, reduced, Msg.ToggleSplitView)
+            draw_dock_privacy_btn(mut v, st.engine.config.privacy_mode, p, reduced)
+            draw_icon_btn_tip(mut v, "hdr_insp", "sidebar.right", "Inspector  ⌘I", p, st.show_inspector, true, reduced, Msg.ToggleInspector)
+            v.spacer("dock_sp", .Fill, .Fixed { pt: 1.0 })
+            draw_dock_settings_btn(mut v, st.modal.clone() is ModalKind.Settings { .. }, p, reduced)
+        }
+    }
+}
+
+/// Crisp filled Settings gear for the bottom-left dock (accent highlight while Settings is open).
+priv fn draw_dock_settings_btn(mut v: ui.View<Msg>, active: bool, p: Palette, reduced: bool) {
+    let st = v.style(ui.Style {
+        bg: .Some(if active { p.accent_soft } else { ui.Color.clear() })
+        hover_bg: .Some(if active { p.accent_soft } else { p.surface_hover })
+        pressed_opacity: .Some(0.84)
+        radius: R_SM
+        transition: motion_tr(reduced, M_HOVER, true)
+    })
+    v.stack("hdr_set", ui.Box { w: .Fixed { pt: ICON_BTN }, h: .Fixed { pt: ICON_BTN }, style: st }) { mut v =>
+        v.on_click(Msg.OpenSettings { tab: SettingsTab.Appearance })
+        v.describe(if active { ui.SELECTED | ui.SELECTABLE } else { ui.SELECTABLE }, "Settings (⌘,)")
+        v.row("hdr_set_c", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.system_symbol(
+                "hdr_set_s",
+                "gearshape.fill",
+                15.5,
+                15.0,
+                1u8,
+                ui.IconTint.Color { color: if active { p.accent } else { p.ink_muted } }
+            )
+        }
+    }
+    attach_hover_tip(mut v, "hdr_set", "Settings  ⌘,")
+}
+
+priv fn draw_dock_privacy_btn(mut v: ui.View<Msg>, active: bool, p: Palette, reduced: bool) {
+    let st = v.style(ui.Style {
+        bg: .Some(if active { p.surface_active } else { ui.Color.clear() })
+        hover_bg: .Some(if active { p.surface_active } else { p.surface_hover })
+        pressed_opacity: .Some(0.84)
+        radius: R_SM
+        transition: motion_tr(reduced, M_HOVER, true)
+    })
+    let dot_st = v.style(ui.Style {
+        bg: .Some(p.accent)
+        corners: ui.CornerShape.Capsule
+    })
+    v.stack("hdr_priv", ui.Box { w: .Fixed { pt: ICON_BTN }, h: .Fixed { pt: ICON_BTN }, style: st }) { mut v =>
+        v.on_click(Msg.TogglePrivacyMode)
+        v.describe(if active { ui.SELECTED | ui.SELECTABLE } else { ui.SELECTABLE }, "Privacy Mode (⌘⇧P)")
+        v.row("hdr_priv_c", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.system_symbol(
+                "hdr_priv_s",
+                if active { "eye.slash.fill" } else { "eye.slash" },
+                13.0,
+                12.5,
+                if active { 2u8 } else { 1u8 },
+                ui.IconTint.Color { color: if active { p.accent } else { p.ink_muted } }
+            )
+        }
+        if active {
+            let dot_pad = v.style(ui.Style { blocks_input: false, pad: ui.Insets { left: 0.0, top: 4.0, right: 4.0, bottom: 0.0 } })
+            v.row("hdr_priv_dw", ui.Box { w: .Fill, h: .Fill, justify: .End, align: .Start, style: dot_pad }) { mut v =>
+                v.rect("hdr_priv_dot", ui.Box { w: .Fixed { pt: 4.0 }, h: .Fixed { pt: 4.0 }, style: dot_st })
+            }
+        }
+    }
+    attach_hover_tip(mut v, "hdr_priv", "Privacy Mode  ⌘⇧P")
+}
+
+priv fn draw_sidebar_item(
+    mut v: ui.View<Msg>,
+    key: str,
+    pl: vein.core.Place,
+    active: bool,
+    st: AppState,
+    p: Palette
+) {
+    let g = st.has_geist
+    let gm = st.has_geist_mono
+    let reduced = st.engine.config.view.reduced_motion
+    let row_style = v.style(ui.Style {
+        bg: .Some(if active { p.surface_active } else { ui.Color.clear() })
+        hover_bg: .Some(if active { p.surface_active } else { p.surface_hover })
+        radius: R_SM
+        transition: motion_tr(reduced, M_HOVER, true)
+        pad: ui.Insets.xy(8.0, 0.0)
+    })
+    let txt_style = v.style(ui.Style {
+        color: .Some(if active { p.ink } else { p.ink_muted })
+        font: ui_font(13.0, if active { 1u8 } else { 0u8 }, g)
+    })
+    let trail_st = v.style(ui.Style {
+        color: .Some(p.ink_faint)
+        font: mono_font(11.0, false, gm)
+    })
+    let lbl = if st.engine.config.privacy_mode && pl.kind == vein.core.PlaceKind.Personal { "User Home" } else { pl.label.clone() }
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, gap: SP_4, align: .Center, style: row_style }) { mut v =>
+        v.on_click(Msg.Navigate { path: pl.path.clone() })
+        v.describe(if active { ui.SELECTED | ui.SELECTABLE } else { ui.SELECTABLE }, "Place $lbl")
+        v.system_symbol(
+            "${key}_ico",
+            sf_symbol_for_place(pl.kind),
+            13.5,
+            13.0,
+            if active { 2u8 } else { 1u8 },
+            ui.IconTint.Color { color: if active { p.ink } else { p.ink_subtle } }
+        )
+        v.text("${key}_lbl", truncate_label(lbl, 18u64), txt_style)
+        v.spacer("${key}_sp", .Fill, .Fixed { pt: 1.0 })
+        if pl.kind == vein.core.PlaceKind.Volume && pl.free_bytes > 0u64 {
+            v.text("${key}_free", vein.core.format_size(pl.free_bytes), trail_st)
+        }
+    }
+}
+
+priv fn draw_sidebar_vault_item(
+    mut v: ui.View<Msg>,
+    key: str,
+    pl: vein.core.Place,
+    active: bool,
+    st: AppState,
+    p: Palette
+) {
+    let g = st.has_geist
+    let reduced = st.engine.config.view.reduced_motion
+    let unlocked = is_vault_unlocked(st, pl.path)
+    let row_style = v.style(ui.Style {
+        bg: .Some(if active { p.surface_active } else { ui.Color.clear() })
+        hover_bg: .Some(if active { p.surface_active } else { p.surface_hover })
+        radius: R_SM
+        transition: motion_tr(reduced, M_HOVER, true)
+        pad: ui.Insets.xy(8.0, 0.0)
+    })
+    let txt_style = v.style(ui.Style {
+        color: .Some(if active || unlocked { p.ink } else { p.ink_muted })
+        font: ui_font(13.0, if active { 1u8 } else { 0u8 }, g)
+    })
+    let st_lbl = v.style(ui.Style {
+        color: .Some(if unlocked { p.success } else { p.ink_faint })
+        font: ui_font(11.0, 0u8, g)
+    })
+    let lock_btn = v.style(ui.Style {
+        hover_bg: .Some(p.surface_hover)
+        radius: R_XS
+    })
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, gap: SP_4, align: .Center, style: row_style }) { mut v =>
+        v.on_click(Msg.Navigate { path: pl.path.clone() })
+        v.describe(if active { ui.SELECTED | ui.SELECTABLE } else { ui.SELECTABLE }, "Vault ${pl.label}")
+        v.system_symbol(
+            "${key}_ico",
+            if unlocked { "lock.open.fill" } else { "lock.fill" },
+            13.0,
+            12.5,
+            1u8,
+            ui.IconTint.Color { color: if unlocked { p.success } else { p.ink_subtle } }
+        )
+        v.text("${key}_lbl", truncate_label(pl.label, 14u64), txt_style)
+        v.spacer("${key}_sp", .Fill, .Fixed { pt: 1.0 })
+        if unlocked {
+            v.row("${key}_lk", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, align: .Center, justify: .Center, style: lock_btn }) { mut v =>
+                v.on_click(Msg.LockVault { path: pl.path.clone() })
+                v.describe(ui.SELECTABLE, "Lock Vault")
+                v.system_symbol("${key}_lki", "lock", 11.0, 10.5, 1u8, ui.IconTint.Color { color: p.ink_subtle })
+            }
+        } else {
+            v.text("${key}_st", "Locked", st_lbl)
+        }
+    }
+}
+
+/// 40pt Folders-Only Content Toolbar (NEVER shown on Home):
+/// - Left: Breadcrumbs, optional Vault unlock badge + Lock button, quiet Git branch chip, Pinned badge
+/// - Right: Selection summary (`"3 selected · 1.2 MB"` or `"42 items"`), Details/Gallery toggle, Gallery zoom slider
+priv fn draw_content_toolbar(
+    st: AppState,
+    p: Palette,
+    prefs: vein.core.ViewPrefs,
+    disp_mode: vein.core.ViewMode,
+    bw: f32,
+    mut v: ui.View<Msg>
+) {
+    let g = st.has_geist
+    let gm = st.has_geist_mono
+    let reduced = st.engine.config.view.reduced_motion
+    let cur_p = current_path(st)
+    let inside_vault = vein.core.is_inside_vault(cur_p, st.engine.config.vault_paths.view_of())
+    let vault_open = match inside_vault {
+        .Some(vr) => is_vault_unlocked(st, vr)
+        .None => false
+    }
+
+    let bar_st = v.style(ui.Style {
+        bg: .Some(p.canvas)
+        pad: ui.Insets.xy(SP_6, 0.0)
+    })
+    let div_st = v.style(ui.Style { bg: .Some(p.hairline) })
+    let sub_st = v.style(ui.Style { color: .Some(p.ink_subtle), font: ui_font(11.5, 0u8, g) })
+
+    v.col("ctb_wrap", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.row("content_toolbar", ui.Box { w: .Fill, h: .Fixed { pt: TITLEBAR_H }, gap: SP_4, align: .Center, style: bar_st }) { mut v =>
+            // Left: Interactive Breadcrumbs
+            v.row("breadcrumbs", ui.Box { w: .Fill, h: .Fixed { pt: CTRL_H }, gap: SP_1, align: .Center }) { mut v =>
+                if vault_open {
+                    v.system_symbol("ctb_vico", "lock.open.fill", 11.5, 11.0, 1u8, ui.IconTint.Color { color: color_alpha(p.success, 0.9) })
+                    v.spacer("ctb_vsp", .Fixed { pt: SP_2 }, .Fixed { pt: 1.0 })
+                }
+                let crumbs = vein.core.breadcrumbs(cur_p)
+                let start_i = if crumbs.len() > 5u64 { crumbs.len() - 5u64 } else { 0u64 }
+                for i in start_i..crumbs.len() {
+                    if i > start_i {
+                        v.system_symbol("csep_$i", "chevron.right", 9.0, 9.0, 1u8, ui.IconTint.Color { color: p.ink_faint })
+                    }
+                    let is_last = i + 1u64 == crumbs.len()
+                    let cs = v.style(ui.Style {
+                        hover_bg: .Some(p.surface_hover)
+                        radius: R_XS
+                        transition: motion_tr(reduced, M_HOVER, true)
+                        pad: ui.Insets.xy(6.0, 3.0)
+                    })
+                    let ct = v.style(ui.Style {
+                        color: .Some(if is_last { p.ink } else { p.ink_muted })
+                        font: ui_font(12.5, if is_last { 1u8 } else { 0u8 }, g)
+                    })
+                    let c_lbl = if st.engine.config.privacy_mode && i > 0u64 && crumbs[i - 1u64].label == "Users" {
+                        "••••"
+                    } else {
+                        crumbs[i].label.clone()
+                    }
+                    v.row("crumb_$i", ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, align: .Center, style: cs }) { mut v =>
+                        v.on_click(Msg.Navigate { path: crumbs[i].path.clone() })
+                        v.text("crumb_t_$i", truncate_label(c_lbl, 24u64), ct)
+                    }
+                }
+
+                // Quiet Git Branch Chip
+                if st.git_info.summary.is_repo {
+                    let gs = st.git_info.summary
+                    let dirty = gs.modified_count + gs.staged_count + gs.untracked_count
+                    let g_st = v.style(ui.Style {
+                        bg: .Some(if st.branch_picker_open { p.surface_active } else { ui.Color.clear() })
+                        hover_bg: .Some(p.surface_hover)
+                        radius: R_SM
+                        transition: motion_tr(reduced, M_HOVER, true)
+                        pad: ui.Insets.xy(7.0, 3.0)
+                    })
+                    let g_txt = v.style(ui.Style { color: .Some(p.ink_muted), font: ui_font(11.5, 1u8, g) })
+                    let d_txt = v.style(ui.Style { color: .Some(p.git_modified), font: mono_font(11.0, false, gm) })
+                    v.spacer("git_sp", .Fixed { pt: SP_3 }, .Fixed { pt: 1.0 })
+                    v.row("git_pill", ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, gap: 4.0, align: .Center, style: g_st }) { mut v =>
+                        v.on_click(Msg.ToggleBranchPicker)
+                        v.system_symbol("git_sym", "arrow.triangle.branch", 10.5, 10.5, 1u8, ui.IconTint.Color { color: p.ink_subtle })
+                        v.text("git_br", truncate_label(gs.branch, 22u64), g_txt)
+                        if dirty > 0u64 {
+                            v.text("git_d", "•$dirty", d_txt)
+                        }
+                    }
+                }
+
+                if is_current_folder_pinned(st) {
+                    let pin_st = v.style(ui.Style {
+                        hover_bg: .Some(p.surface_hover)
+                        radius: R_XS
+                        pad: ui.Insets.xy(5.0, 2.0)
+                    })
+                    let pin_t = v.style(ui.Style { color: .Some(p.ink_subtle), font: ui_font(11.0, 1u8, g) })
+                    v.row("pin_badge", ui.Box { w: .Hug, h: .Fixed { pt: 20.0 }, align: .Center, style: pin_st }) { mut v =>
+                        v.on_click(Msg.ToggleFolderPin)
+                        v.text("pin_bt", "Pinned", pin_t)
+                    }
+                }
+            }
+
+            // Vault Lock ghost button when inside an unlocked Vault
+            if vault_open {
+                if inside_vault is .Some(vroot) {
+                    let lk_st = v.style(ui.Style {
+                        hover_bg: .Some(p.surface_hover)
+                        radius: R_SM
+                        pad: ui.Insets.xy(8.0, 4.0)
+                    })
+                    let lk_t = v.style(ui.Style { color: .Some(p.ink_muted), font: ui_font(12.0, 1u8, g) })
+                    v.row("ctb_lock_v", ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, gap: 5.0, align: .Center, style: lk_st }) { mut v =>
+                        v.on_click(Msg.LockVault { path: vroot })
+                        v.system_symbol("ctb_lki", "lock", 11.0, 11.0, 1u8, ui.IconTint.Color { color: p.ink_muted })
+                        v.text("ctb_lkt", "Lock", lk_t)
+                    }
+                }
+            }
+
+            // Right: Selection summary (replaces the removed status bar!)
+            let sel_cnt = selected_count(st)
+            let summary_txt = if sel_cnt > 1u64 {
+                let idxs = selected_indices(st)
+                let total_b: u64 = 0u64
+                for si in idxs {
+                    if si < st.entries.len() && !st.entries[si].is_dir {
+                        total_b += st.entries[si].size
+                    }
+                }
+                if total_b > 0u64 {
+                    "$sel_cnt selected · ${vein.core.format_size(total_b)}"
+                } else {
+                    "$sel_cnt selected"
+                }
+            } else {
+                "${st.entries.len()} items"
+            }
+            v.text("ctb_summary", summary_txt, sub_st)
+
+            // 2-View Segmented Switcher (Details / Gallery)
+            let seg_wrap = v.style(ui.Style {
+                bg: .Some(p.surface)
+                radius: R_SM
+                pad: ui.Insets.all(2.0)
+            })
+            v.row("view_seg", ui.Box { w: .Hug, h: .Fixed { pt: 26.0 }, gap: 2.0, align: .Center, style: seg_wrap }) { mut v =>
+                draw_seg_icon(mut v, "seg_det", "list.bullet", "Details  ⌘1", disp_mode == vein.core.ViewMode.Details, p, reduced, Msg.SetViewMode { mode: vein.core.ViewMode.Details })
+                draw_seg_icon(mut v, "seg_gal", "square.grid.2x2", "Gallery  ⌘2", disp_mode == vein.core.ViewMode.Gallery, p, reduced, Msg.SetViewMode { mode: vein.core.ViewMode.Gallery })
+            }
+
+            // Windows-style Gallery Zoom Control (`− [━━━●━━] +`, columns 8..2) — Gallery ONLY!
+            if disp_mode == vein.core.ViewMode.Gallery {
+                draw_gallery_zoom_slider(st, prefs, p, reduced, mut v)
+            }
+        }
+        v.spacer_styled("ctb_div", .Fill, .Fixed { pt: 1.0 }, div_st)
+    }
+    let _ = bw
+}
+
+/// Windows-style Gallery Zoom Slider: `− [━━━●━━] +` stepping through `[8, 7, 6, 5, 4, 3, 2]` columns.
+/// Left = smaller cards (8 cols), Right = larger cards (2 cols).
+priv fn draw_gallery_zoom_slider(
+    st: AppState,
+    prefs: vein.core.ViewPrefs,
+    p: Palette,
+    reduced: bool,
+    mut v: ui.View<Msg>
+) {
+    let g = st.has_geist
+    let cur_cols = prefs.gallery_columns
+    let clamped: u8 = if cur_cols < 2u8 { 2u8 } else if cur_cols > 8u8 { 8u8 } else { cur_cols }
+    // slider index 0..=6 where 0 -> 8 cols (smallest), 6 -> 2 cols (largest)
+    let idx: u64 = (8u8 - clamped).to_u64()
+    let track_w: f32 = 84.0
+    let fill_w: f32 = (idx.to_f32() / 6.0) * track_w
+
+    let btn_st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(p.surface_hover)
+        radius: R_XS
+        transition: motion_tr(reduced, M_HOVER, true)
+    })
+    let track_bg = v.style(ui.Style {
+        bg: .Some(p.border_strong)
+        corners: ui.CornerShape.Capsule
+    })
+    let fill_st = v.style(ui.Style {
+        bg: .Some(p.ink_muted)
+        corners: ui.CornerShape.Capsule
+    })
+    let knob_st = v.style(ui.Style {
+        bg: .Some(if p.is_light { p.canvas } else { p.ink })
+        border: if p.is_light { .Some(p.border_strong) } else { .None }
+        border_w: if p.is_light { 1.0 } else { 0.0 }
+        corners: ui.CornerShape.Capsule
+        shadow_blur: 2.0
+        shadow_dy: 0.5
+        shadow_alpha: 0.25
+    })
+    let can_dec = clamped < 8u8
+    let can_inc = clamped > 2u8
+
+    v.row("gal_zoom", ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, gap: SP_2, align: .Center }) { mut v =>
+        v.row("gal_zm_m", ui.Box { w: .Fixed { pt: 22.0 }, h: .Fixed { pt: 22.0 }, align: .Center, justify: .Center, style: btn_st }) { mut v =>
+            if can_dec { v.on_click(Msg.StepGalleryColumns { delta: -1i64 }) }
+            v.describe(ui.SELECTABLE, "Smaller thumbnails (⌘-)")
+            v.system_symbol("gal_zm_mi", "minus", 10.5, 10.5, 1u8, ui.IconTint.Color { color: if can_dec { p.ink_muted } else { p.ink_faint } })
+        }
+        // Interactive drag + click track (7 discrete column stops: 8..2)
+        v.stack("gal_zm_trk", ui.Box { w: .Fixed { pt: track_w + 12.0 }, h: .Fixed { pt: 22.0 } }) { mut v =>
+            v.row("gal_zm_bg_w", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+                v.rect("gal_zm_bg", ui.Box { w: .Fixed { pt: track_w }, h: .Fixed { pt: 2.0 }, style: track_bg })
+            }
+            v.row("gal_zm_fl_w", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+                if fill_w > 0.5 {
+                    v.rect("gal_zm_fl", ui.Box { w: .Fixed { pt: fill_w }, h: .Fixed { pt: 2.0 }, style: fill_st })
+                }
+            }
+            v.row("gal_zm_kb_w", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+                if fill_w > 0.5 {
+                    v.spacer("gal_zm_ksp", .Fixed { pt: fill_w }, .Fixed { pt: 1.0 })
+                }
+                v.rect("gal_zm_kb", ui.Box { w: .Fixed { pt: 12.0 }, h: .Fixed { pt: 12.0 }, style: knob_st })
+            }
+        }
+        v.on_input(|move ev: ui.InputEvent| -> ui.Reply<Msg> {
+            match ev.kind {
+                ui.InputKind.Down { button: ui.Button.Left, .. } => {
+                    let frac = (ev.x - 6.0) / track_w
+                    let clamped_f = if frac < 0.0 { 0.0 } else if frac > 1.0 { 1.0 } else { frac }
+                    let step = (clamped_f * 6.0 + 0.5).to_u64()
+                    let safe_step = if step > 6u64 { 6u64 } else { step }
+                    let cols = (8u64 - safe_step).to_u8()
+                    ui.Reply.Send(Msg.SetGalleryColumns { cols })
+                }
+                ui.InputKind.Move => ui.Reply.Send(Msg.SetHoverTipAt { target: "gal_zoom", text: "${clamped} per row", x: ev.x, y: ev.y })
+                ui.InputKind.Leave => ui.Reply.Send(Msg.SetHoverTip { text: "" })
+                _ => ui.Reply.Pass
+            }
+        })
+        v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+            match ev.kind {
+                ui.DragKind.Move => {
+                    let frac = (ev.x - 6.0) / track_w
+                    let clamped_f = if frac < 0.0 { 0.0 } else if frac > 1.0 { 1.0 } else { frac }
+                    let step = (clamped_f * 6.0 + 0.5).to_u64()
+                    let safe_step = if step > 6u64 { 6u64 } else { step }
+                    let cols = (8u64 - safe_step).to_u8()
+                    .Some(Msg.SetGalleryColumns { cols })
+                }
+                _ => .None
+            }
+        })
+        v.row("gal_zm_p", ui.Box { w: .Fixed { pt: 22.0 }, h: .Fixed { pt: 22.0 }, align: .Center, justify: .Center, style: btn_st }) { mut v =>
+            if can_inc { v.on_click(Msg.StepGalleryColumns { delta: 1i64 }) }
+            v.describe(ui.SELECTABLE, "Larger thumbnails (⌘=)")
+            v.system_symbol("gal_zm_pi", "plus", 10.5, 10.5, 1u8, ui.IconTint.Color { color: if can_inc { p.ink_muted } else { p.ink_faint } })
+        }
+    }
+    let _ = g
+}
+
+/// Centered Locked-State Vault Pane (shown if user is at a locked Vault path without modal open).
+priv fn draw_vault_locked_pane(st: AppState, vroot: str, p: Palette, mut v: ui.View<Msg>) {
+    let g = st.has_geist
+    let vname = vein.core.leaf_name(vroot)
+    for pl in st.places {
+        if pl.path == vroot && !pl.label.is_empty() { vname = pl.label.clone() }
+    }
+    let h_st = v.style(ui.Style { color: .Some(p.ink), font: ui_font(15.0, 2u8, g) })
+    let sub_st = v.style(ui.Style { color: .Some(p.ink_muted), font: ui_font(12.5, 0u8, g) })
+    let link_st = v.style(ui.Style {
+        color: .Some(p.ink_muted)
+        hover_color: .Some(p.ink)
+        font: ui_font(12.0, 1u8, g)
+        pad: ui.Insets.xy(8.0, 4.0)
+    })
+    v.col("vault_locked_pane", ui.Box { w: .Fill, h: .Fill, gap: SP_5, align: .Center, justify: .Center }) { mut v =>
+        v.system_symbol("vlp_ico", "lock.fill", 32.0, 30.0, 1u8, ui.IconTint.Color { color: p.ink_subtle })
+        v.text("vlp_title", "$vname is locked", h_st)
+        v.text("vlp_sub", "Unlock with Touch ID or your Vault password to browse encrypted files.", sub_st)
+        v.spacer("vlp_sp", .Fixed { pt: 1.0 }, .Fixed { pt: SP_2 })
+        draw_action_btn(mut v, "vlp_tid", "Unlock with Touch ID", true, g, p, Msg.OpenVaultUnlock { path: vroot.clone() })
+        v.row("vlp_pw_link", ui.Box { w: .Hug, h: .Hug, align: .Center }) { mut v =>
+            v.on_click(Msg.OpenVaultUnlock { path: vroot.clone() })
+            v.text("vlp_pw_t", "Use password instead", link_st)
+        }
+    }
+}
+
+priv fn draw_permission_gate(denied_path: str, has_geist: bool, p: Palette, bw: f32, mut v: ui.View<Msg>) {
+    let h = v.style(ui.Style { color: .Some(p.ink), font: ui_font(16.0, 2u8, has_geist) })
+    let body = v.style(ui.Style { color: .Some(p.ink_muted), font: ui_font(12.5, 0u8, has_geist) })
+    v.col("perm_gate", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.col("perm_card", ui.Box { w: .Fixed { pt: 460.0 }, h: .Hug, gap: SP_5, align: .Center }) { mut v =>
+            v.system_symbol("perm_ico", "lock.shield", 28.0, 26.0, 1u8, ui.IconTint.Color { color: p.ink_subtle })
+            v.text("perm_h", "macOS Folder Access Needed", h)
+            v.text("perm_p", "macOS restricted access to $denied_path. Grant Vein Full Disk Access (or Folder Access) in System Settings, then click Retry.", body)
+            v.row("perm_btns", ui.Box { w: .Hug, h: .Hug, gap: SP_4 }) { mut v =>
+                draw_action_btn(mut v, "perm_open", "Open Privacy & Security", true, has_geist, p, Msg.OpenMacPrivacySettings)
+                draw_action_btn(mut v, "perm_retry", "Retry", false, has_geist, p, Msg.Refresh)
+            }
+        }
+    }
+    let _ = bw
+}
+
+priv fn greeting_for_time(now_ns: i64) -> str {
+    if now_ns <= 0i64 { return "Home" }
+    let secs = now_ns / 1000000000i64
+    let rem = ((secs % 86400i64) + 86400i64) % 86400i64
+    let hour = rem / 3600i64
+    if hour < 12i64 { "Good morning" }
+    else if hour < 18i64 { "Good afternoon" }
+    else { "Good evening" }
+}
+
+/// Calm List-First Home ("Good morning/afternoon/evening"):
+/// - Single centered column (`max_w: HOME_MAX_W`), zero cards/boxes, zero action buttons, zero shortcut hints
+/// - Sections separated by breathing room + 1px hairlines: Continue, Pinned, Repositories (dirty first, no "Clean tree"), Storage
+priv fn draw_start_dashboard(st: AppState, p: Palette, bw: f32, mut v: ui.View<Msg>) {
+    let g = st.has_geist
+    let gm = st.has_geist_mono
+    let reduced = st.engine.config.view.reduced_motion
+    let prefs = current_view_prefs(st)
+
+    let h1 = v.style(ui.Style { color: .Some(p.ink), font: ui_font(20.0, 2u8, g) })
+    let date_st = v.style(ui.Style { color: .Some(p.ink_subtle), font: ui_font(12.0, 0u8, g) })
+    let sec_h = v.style(ui.Style { color: .Some(p.ink), font: ui_font(13.0, 2u8, g) })
+    let sec_meta = v.style(ui.Style { color: .Some(p.ink_subtle), font: ui_font(11.5, 0u8, g) })
+    let div_st = v.style(ui.Style { bg: .Some(p.hairline) })
+    let muted_st = v.style(ui.Style { color: .Some(p.ink_subtle), font: ui_font(12.5, 0u8, g) })
+    let gutter = scroll_gutter(st)
+
+    v.stack("home_sc_wrap", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.scroll("start_scroll", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: SP_7, top: SP_9, right: SP_7 + gutter, bottom: SP_8 } }) { mut v =>
+            v.col("home_col", ui.Box { w: .Fill, max_w: HOME_MAX_W, h: .Hug, gap: SP_8 }) { mut v =>
+                // Header: Greeting + Date + Hairline
+                v.col("home_hdr_w", ui.Box { w: .Fill, h: .Hug, gap: SP_5 }) { mut v =>
+                    v.row("start_hero", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
+                        v.text("hero_title", greeting_for_time(st.now_ns), h1)
+                        v.text("hero_date", vein.core.format_home_date(st.now_ns), date_st)
+                    }
+                    v.spacer_styled("hero_div", .Fill, .Fixed { pt: 1.0 }, div_st)
+                }
+
+                if st.start_dash is .Some(dash) {
+                    // 1. Continue (Recent real files — hairline-separated rows, max 6)
+                    v.col("home_cont", ui.Box { w: .Fill, h: .Hug, gap: SP_2 }) { mut v =>
+                        v.row("hc_hdr", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, justify: .SpaceBetween }) { mut v =>
+                            v.text("sec_dl", "Continue", sec_h)
+                        }
+                        if dash.recent_files.is_empty() {
+                            v.text("hc_empty", "Files you open in Vein will appear here.", muted_st)
+                        } else {
+                            let max_rec = if dash.recent_files.len() > 6u64 { 6u64 } else { dash.recent_files.len() }
+                            let nm_st = v.style(ui.Style { color: .Some(p.ink), font: ui_font(13.0, 0u8, g) })
+                            let par_st = v.style(ui.Style { color: .Some(p.ink_muted), font: ui_font(12.0, 0u8, g) })
+                            let sz_st = v.style(ui.Style { color: .Some(p.ink_subtle), font: mono_font_aligned(11.0, false, ui.TextAlign.Right, gm) })
+                            let tm_st = v.style(ui.Style { color: .Some(p.ink_subtle), font: ui_font_aligned(11.0, 0u8, ui.TextAlign.Right, g) })
+                            v.col("dl_list", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+                                for i in 0u64..max_rec {
+                                    if i > 0u64 {
+                                        v.spacer_styled("dldiv_$i", .Fill, .Fixed { pt: 1.0 }, div_st)
+                                    }
+                                    let e = dash.recent_files[i]
+                                    let row_st = v.style(ui.Style {
+                                        hover_bg: .Some(p.surface_hover)
+                                        radius: R_SM
+                                        transition: motion_tr(reduced, M_HOVER, true)
+                                        pad: ui.Insets.xy(SP_4, 0.0)
+                                    })
+                                    let par_raw = vein.core.parent_dir(e.path) ?? ""
+                                    let par_lbl = if st.engine.config.privacy_mode {
+                                        redact_path_display(par_raw)
+                                    } else {
+                                        vein.core.leaf_name(par_raw)
+                                    }
+                                    let dt_txt = vein.core.format_date(e.modified_ns, st.now_ns, prefs.date_format, prefs.clock_format, prefs.use_relative_recent, vein.core.DateContext.List)
+                                    let dt_tip = vein.core.format_date(e.modified_ns, st.now_ns, prefs.date_format, prefs.clock_format, false, vein.core.DateContext.Tooltip)
+                                    v.row("dl_$i", ui.Box { w: .Fill, h: .Fixed { pt: 34.0 }, gap: 10.0, align: .Center, style: row_st }) { mut v =>
+                                        v.on_click(Msg.Navigate { path: vein.core.parent_dir(e.path) ?? current_path(st) })
+                                        draw_entry_glyph(mut v, "dlico_$i", e, p, 15.0)
+                                        v.text_box("dln_$i", fit_label(e.name, 280.0, 13.0), .Fill, .Hug, nm_st)
+                                        v.text_box("dlp_$i", truncate_label(par_lbl, 24u64), .Fixed { pt: 150.0 }, .Hug, par_st)
+                                        v.text_box("dlsz_$i", vein.core.format_size(e.size), .Fixed { pt: 68.0 }, .Hug, sz_st)
+                                        v.text_box("dltm_$i", dt_txt, .Fixed { pt: 108.0 }, .Hug, tm_st)
+                                    }
+                                    attach_hover_tip(mut v, "dl_$i", dt_tip)
+                                }
+                            }
+                        }
+                    }
+
+                    // 2. Pinned (Quiet borderless chips — NO boxed cards!)
+                    let quick_places: Vec<vein.core.Place> = []
+                    for pf in dash.places {
+                        if pf.path != "vein://start" && pf.kind != vein.core.PlaceKind.Volume {
+                            quick_places.push(pf.clone())
+                        }
+                    }
+                    if !quick_places.is_empty() {
+                        v.col("home_pin", ui.Box { w: .Fill, h: .Hug, gap: SP_3 }) { mut v =>
+                            v.text("sec_pins", "Pinned", sec_h)
+                            let chip_lbl = v.style(ui.Style { color: .Some(p.ink), font: ui_font(13.0, 0u8, g) })
+                            let chip_st = v.style(ui.Style {
+                                bg: .Some(p.surface)
+                                hover_bg: .Some(p.surface_hover)
+                                radius: R_SM
+                                transition: motion_tr(reduced, M_HOVER, true)
+                                pad: ui.Insets.xy(10.0, 0.0)
+                            })
+                            let per_row: u64 = 5u64
+                            let p_rows = (quick_places.len() + per_row - 1u64) / per_row
+                            v.col("pin_grid", ui.Box { w: .Fill, h: .Hug, gap: SP_2 }) { mut v =>
+                                for r in 0u64..p_rows {
+                                    v.row("pin_row_$r", ui.Box { w: .Fill, h: .Hug, gap: SP_2, align: .Center }) { mut v =>
+                                        for c in 0u64..per_row {
+                                            let i = r * per_row + c
+                                            if i < quick_places.len() {
+                                                let pf = quick_places[i]
+                                                let shown_p = if st.engine.config.privacy_mode { redact_path_display(pf.path) } else { pf.path.clone() }
+                                                let lbl = if st.engine.config.privacy_mode && pf.kind == vein.core.PlaceKind.Personal { "User Home" } else { pf.label.clone() }
+                                                v.row("pcard_$i", ui.Box { w: .Hug, h: .Fixed { pt: 32.0 }, gap: 7.0, align: .Center, style: chip_st }) { mut v =>
+                                                    v.on_click(Msg.Navigate { path: pf.path.clone() })
+                                                    v.system_symbol("pico_$i", sf_symbol_for_place(pf.kind), 13.5, 13.0, 1u8, ui.IconTint.Color { color: p.ink_subtle })
+                                                    v.text("pt_$i", truncate_label(lbl, 20u64), chip_lbl)
+                                                }
+                                                attach_hover_tip(mut v, "pcard_$i", shown_p)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 3. Repositories (Hairline rows, dirty first, NEVER print "Clean tree"!)
+                    if !dash.dirty_repos.is_empty() {
+                        v.col("home_repos", ui.Box { w: .Fill, h: .Hug, gap: SP_2 }) { mut v =>
+                            v.row("hr_hdr", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, justify: .SpaceBetween }) { mut v =>
+                                v.text("sec_repos", "Repositories", sec_h)
+                                v.text("hr_cnt", "${dash.dirty_repos.len()} repos", sec_meta)
+                            }
+                            let max_r = if dash.dirty_repos.len() > 8u64 { 8u64 } else { dash.dirty_repos.len() }
+                            let r_nm = v.style(ui.Style { color: .Some(p.ink), font: ui_font(13.0, 1u8, g) })
+                            let r_br = v.style(ui.Style { color: .Some(p.ink_muted), font: mono_font(11.5, false, gm) })
+                            let r_dirty = v.style(ui.Style { color: .Some(p.git_modified), font: ui_font(11.5, 1u8, g) })
+                            let dot_st = v.style(ui.Style { bg: .Some(p.git_modified), corners: ui.CornerShape.Capsule })
+                            let ab_st = v.style(ui.Style { color: .Some(p.ink_subtle), font: mono_font(11.0, false, gm) })
+                            v.col("repo_list", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+                                for i in 0u64..max_r {
+                                    if i > 0u64 {
+                                        v.spacer_styled("rdiv_$i", .Fill, .Fixed { pt: 1.0 }, div_st)
+                                    }
+                                    let repo = dash.dirty_repos[i]
+                                    let dirty = repo.modified_count + repo.staged_count + repo.untracked_count
+                                    let row_st = v.style(ui.Style {
+                                        hover_bg: .Some(p.surface_hover)
+                                        radius: R_SM
+                                        transition: motion_tr(reduced, M_HOVER, true)
+                                        pad: ui.Insets.xy(SP_4, 0.0)
+                                    })
+                                    v.row("rcard_$i", ui.Box { w: .Fill, h: .Fixed { pt: 34.0 }, gap: 12.0, align: .Center, style: row_st }) { mut v =>
+                                        v.on_click(Msg.Navigate { path: repo.root.clone() })
+                                        v.text_box("rt_$i", truncate_label(vein.core.leaf_name(repo.root), 26u64), .Fixed { pt: 200.0 }, .Hug, r_nm)
+                                        v.row("rb_w_$i", ui.Box { w: .Fill, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+                                            v.system_symbol("rb_ico_$i", "arrow.triangle.branch", 10.5, 10.5, 1u8, ui.IconTint.Color { color: p.ink_subtle })
+                                            v.text("rb_$i", truncate_label(repo.branch, 32u64), r_br)
+                                        }
+                                        if dirty > 0u64 {
+                                            v.row("rd_w_$i", ui.Box { w: .Hug, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+                                                v.rect("rd_dot_$i", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 }, style: dot_st })
+                                                v.text("rp_$i", "$dirty changed", r_dirty)
+                                            }
+                                        }
+                                        if repo.ahead > 0u64 || repo.behind > 0u64 {
+                                            let ab = if repo.ahead > 0u64 && repo.behind > 0u64 {
+                                                "${repo.ahead}↑ ${repo.behind}↓"
+                                            } else if repo.ahead > 0u64 {
+                                                "${repo.ahead}↑"
+                                            } else {
+                                                "${repo.behind}↓"
+                                            }
+                                            v.text("rab_$i", ab, ab_st)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 4. Storage (Clean rows with thin 4pt capsule usage meters)
+                    let vols: Vec<vein.core.Place> = []
+                    for pl in st.places {
+                        if pl.kind == vein.core.PlaceKind.Volume || pl.kind == vein.core.PlaceKind.Cloud {
+                            vols.push(pl.clone())
+                        }
+                    }
+                    if !vols.is_empty() {
+                        v.col("home_stor", ui.Box { w: .Fill, h: .Hug, gap: SP_2 }) { mut v =>
+                            v.text("sec_stor", "Storage", sec_h)
+                            let v_nm = v.style(ui.Style { color: .Some(p.ink), font: ui_font(13.0, 0u8, g) })
+                            let v_mt = v.style(ui.Style { color: .Some(p.ink_subtle), font: mono_font_aligned(11.0, false, ui.TextAlign.Right, gm) })
+                            let meter_bg = v.style(ui.Style { bg: .Some(p.surface_active), corners: ui.CornerShape.Capsule })
+                            for i in 0u64..vols.len() {
+                                let vol = vols[i]
+                                let row_st = v.style(ui.Style {
+                                    hover_bg: .Some(p.surface_hover)
+                                    radius: R_SM
+                                    transition: motion_tr(reduced, M_HOVER, true)
+                                    pad: ui.Insets.xy(SP_4, 0.0)
+                                })
+                                let used = if vol.total_bytes > vol.free_bytes { vol.total_bytes - vol.free_bytes } else { 0u64 }
+                                let pct: f32 = if vol.total_bytes > 0u64 {
+                                    used.to_f32() / vol.total_bytes.to_f32()
+                                } else {
+                                    0.0
+                                }
+                                let bar_col = if pct > 0.95 { p.danger } else if pct > 0.85 { p.warn } else { p.ink_muted }
+                                let fill_st = v.style(ui.Style { bg: .Some(bar_col), corners: ui.CornerShape.Capsule })
+                                let cap_txt = if vol.total_bytes > 0u64 {
+                                    "${vein.core.format_size(vol.free_bytes)} free of ${vein.core.format_size(vol.total_bytes)}"
+                                } else {
+                                    "Synced"
+                                }
+                                v.row("hvol_$i", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, gap: 12.0, align: .Center, style: row_st }) { mut v =>
+                                    v.on_click(Msg.Navigate { path: vol.path.clone() })
+                                    v.system_symbol("hvi_$i", sf_symbol_for_place(vol.kind), 14.0, 13.5, 1u8, ui.IconTint.Color { color: p.ink_subtle })
+                                    v.text_box("hvn_$i", truncate_label(vol.label, 24u64), .Fixed { pt: 180.0 }, .Hug, v_nm)
+                                    if vol.total_bytes > 0u64 {
+                                        let meter_w: f32 = 160.0
+                                        let fw = pct * meter_w
+                                        v.stack("hvm_$i", ui.Box { w: .Fixed { pt: meter_w }, h: .Fixed { pt: 4.0 } }) { mut v =>
+                                            v.rect("hvmb_$i", ui.Box { w: .Fixed { pt: meter_w }, h: .Fixed { pt: 4.0 }, style: meter_bg })
+                                            if fw > 1.0 {
+                                                v.rect("hvmf_$i", ui.Box { w: .Fixed { pt: fw }, h: .Fixed { pt: 4.0 }, style: fill_st })
+                                            }
+                                        }
+                                    }
+                                    v.spacer("hvsp_$i", .Fill, .Fixed { pt: 1.0 })
+                                    v.text("hvc_$i", cap_txt, v_mt)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        draw_scroll_fades(mut v, "home_fade", p.canvas, st.scroll_main_y, st.scroll_main_vh, 760.0, 28.0, reduced)
+    }
+    let _ = bw
+}
+
+priv fn git_status_text(gs: vein.core.GitFileState) -> str {
+    match gs {
+        vein.core.GitFileState.StagedModified => "Staged · Dirty"
+        _ => vein.core.git_state_label(gs)
+    }
+}
+
+priv fn git_status_color(p: Palette, gs: vein.core.GitFileState) -> ui.Color {
+    match gs {
+        vein.core.GitFileState.Clean | vein.core.GitFileState.Ignored => p.ink_faint
+        vein.core.GitFileState.Untracked | vein.core.GitFileState.Renamed => p.accent
+        vein.core.GitFileState.Modified | vein.core.GitFileState.StagedModified => p.warn
+        vein.core.GitFileState.Added | vein.core.GitFileState.Staged => p.success
+        vein.core.GitFileState.Deleted | vein.core.GitFileState.Conflict => p.danger
+    }
+}
+
+/// Calm top bar shown above the file list while browsing inside a virtual archive URI.
+priv fn draw_archive_bar(st: AppState, auri: vein.core.ArchiveUri, p: Palette, mut v: ui.View<Msg>) {
+    let g = st.has_geist
+    let bar_st = v.style(ui.Style {
+        bg: .Some(p.surface)
+        pad: ui.Insets.xy(SP_6, 0.0)
+    })
+    let lbl_st = v.style(ui.Style { color: .Some(p.ink), font: ui_font(12.0, 1u8, g) })
+    let div_st = v.style(ui.Style { bg: .Some(p.hairline) })
+    let inner = if auri.inner_dir.is_empty() { "" } else { "/${auri.inner_dir}" }
+    let title = "Exploring Archive: ${vein.core.leaf_name(auri.archive_path)}$inner"
+    let exit_to = vein.core.parent_dir(auri.archive_path) ?? "/"
+    v.row("arc_bar", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, gap: SP_3, align: .Center, style: bar_st }) { mut v =>
+        v.system_symbol("arc_bar_i", "archivebox", 12.5, 12.0, 1u8, ui.IconTint.Color { color: p.ink_muted })
+        v.row("arc_bar_lw", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+            v.text("arc_bar_t", fit_label(title, 520.0, 12.0), lbl_st)
+        }
+        draw_compact_btn(mut v, "arc_bar_extract", "Extract…", false, g, p, Msg.OpenExtractArchiveModal { path: auri.archive_path.clone() })
+        draw_compact_btn(mut v, "arc_bar_exit", "Exit Archive", false, g, p, Msg.Navigate { path: exit_to })
+    }
+    v.spacer_styled("arc_bar_div", .Fill, .Fixed { pt: 1.0 }, div_st)
+}
+
+/// Configurable, virtualized Details View:
+/// - Toggleable Git, Kind, Ext, Owner, Permissions, Size, Created, Modified columns
+/// - Configurable human date formatting with cursor-relative full-date tooltips
+/// - Custom folder colors & SF Symbols, Vault `.veinenc` display names
+/// - Empty-space click deselects (`Msg.ClearSelection`)
+/// - Reserved `scroll_gutter` + shadcn scroll-fades + overlay scrollbar
+priv fn draw_details_view(
+    st: AppState,
+    p: Palette,
+    prefs: vein.core.ViewPrefs,
+    dm: vein.core.DensityMetrics,
+    bw: f32,
+    mut v: ui.View<Msg>
+) {
+    let g = st.has_geist
+    let gm = st.has_geist_mono
+    let reduced = st.engine.config.view.reduced_motion
+    let gutter = scroll_gutter(st)
+    let hdr_style = v.style(ui.Style {
+        bg: .Some(p.canvas)
+        pad: ui.Insets { left: dm.pad_x + 10.0, top: 6.0, right: dm.pad_x + 10.0 + gutter, bottom: 6.0 }
+    })
+    let col_btn = v.style(ui.Style {
+        color: .Some(p.ink_subtle)
+        hover_bg: .Some(p.surface_hover)
+        radius: R_XS
+        pad: ui.Insets.xy(4.0, 2.0)
+        font: ui_font(11.0, 1u8, g)
+    })
+    let col_btn_end = v.style(ui.Style {
+        color: .Some(p.ink_subtle)
+        hover_bg: .Some(p.surface_hover)
+        radius: R_XS
+        pad: ui.Insets.xy(4.0, 2.0)
+        font: ui_font_aligned(11.0, 1u8, ui.TextAlign.Right, g)
+    })
+    let div_st = v.style(ui.Style { bg: .Some(p.hairline) })
+    let show_git_col = prefs.col_git && st.git_info.summary.is_repo
+
+    // Column Header (key "col_hdr" — right-clicking opens Column Visibility menu!)
+    v.row("col_hdr", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, style: hdr_style }) { mut v =>
+        v.row("ch_name", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            v.on_click(Msg.SetSort { sort_by: vein.core.SortBy.Name })
+            v.text("ch_name_t", "Name${sort_arrow(prefs, vein.core.SortBy.Name)}", col_btn)
+        }
+        if show_git_col {
+            v.row("ch_git", ui.Box { w: .Fixed { pt: 88.0 }, h: .Hug }) { mut v =>
+                v.text("ch_git_t", "Git", col_btn)
+            }
+        }
+        if prefs.col_kind {
+            v.row("ch_kind", ui.Box { w: .Fixed { pt: 82.0 }, h: .Hug }) { mut v =>
+                v.on_click(Msg.SetSort { sort_by: vein.core.SortBy.Kind })
+                v.text("ch_kind_t", "Kind${sort_arrow(prefs, vein.core.SortBy.Kind)}", col_btn)
+            }
+        }
+        if prefs.col_ext {
+            v.row("ch_ext", ui.Box { w: .Fixed { pt: 52.0 }, h: .Hug }) { mut v =>
+                v.text("ch_ext_t", "Ext", col_btn)
+            }
+        }
+        if prefs.col_owner {
+            v.row("ch_own", ui.Box { w: .Fixed { pt: 88.0 }, h: .Hug }) { mut v =>
+                v.text("ch_own_t", "Owner", col_btn)
+            }
+        }
+        if prefs.col_permissions {
+            v.row("ch_perm", ui.Box { w: .Fixed { pt: 112.0 }, h: .Hug }) { mut v =>
+                v.text("ch_perm_t", "Permissions", col_btn)
+            }
+        }
+        if prefs.col_size {
+            v.row("ch_size", ui.Box { w: .Fixed { pt: 84.0 }, h: .Hug, justify: .End }) { mut v =>
+                v.on_click(Msg.SetSort { sort_by: vein.core.SortBy.Size })
+                v.text("ch_size_t", "Size${sort_arrow(prefs, vein.core.SortBy.Size)}", col_btn_end)
+            }
+        }
+        if prefs.col_created {
+            v.row("ch_cre", ui.Box { w: .Fixed { pt: 126.0 }, h: .Hug, justify: .End }) { mut v =>
+                v.on_click(Msg.SetSort { sort_by: vein.core.SortBy.Created })
+                v.text("ch_cre_t", "Created${sort_arrow(prefs, vein.core.SortBy.Created)}", col_btn_end)
+            }
+        }
+        if prefs.col_modified {
+            v.row("ch_mod", ui.Box { w: .Fixed { pt: 126.0 }, h: .Hug, justify: .End }) { mut v =>
+                v.on_click(Msg.SetSort { sort_by: vein.core.SortBy.Modified })
+                v.text("ch_mod_t", "Modified${sort_arrow(prefs, vein.core.SortBy.Modified)}", col_btn_end)
+            }
+        }
+    }
+    v.spacer_styled("ch_div", .Fill, .Fixed { pt: 1.0 }, div_st)
+
+    if st.entries.is_empty() {
+        let emp = v.style(ui.Style { color: .Some(p.ink_subtle), font: ui_font(13.0, 0u8, g) })
+        v.col("det_empty", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.on_click(Msg.ClearSelection)
+            v.text("det_empty_t", "This folder is empty", emp)
+        }
+        return
+    }
+
+    let total = st.entries.len()
+    let stride = dm.row_height + 1.0
+    let safe_stride = if stride > 1.0 { stride } else { 30.0 }
+    let first_vis: u64 = if st.scroll_main_y > 0.0 { (st.scroll_main_y / safe_stride).to_u64() } else { 0u64 }
+    let vis_cnt: u64 = ((st.scroll_main_vh / safe_stride).to_u64()) + 6u64
+    let start_i: u64 = if first_vis > 4u64 { first_vis - 4u64 } else { 0u64 }
+    let raw_end = first_vis + vis_cnt + 4u64
+    let end_i: u64 = if raw_end > total { total } else { raw_end }
+    let top_h = start_i.to_f32() * safe_stride
+    let bot_h = (total - end_i).to_f32() * safe_stride
+    let content_h = total.to_f32() * safe_stride + 16.0
+    let split_active = st.split_open && st.split_focused
+    let sc_pad = ui.Insets { left: 10.0, top: 6.0, right: 10.0 + gutter, bottom: 6.0 }
+
+    v.stack("det_sc_wrap", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.scroll("det_list_${st.nav_gen}", ui.Box { w: .Fill, h: .Fill, gap: 1.0, pad: sc_pad }) { mut v =>
+            if top_h > 0.5 {
+                v.spacer("det_vtop", .Fill, .Fixed { pt: top_h })
+            }
+            for i in start_i..end_i {
+                let e = st.entries[i]
+                let is_sel = !split_active && is_index_selected(st, i)
+                let is_sens = st.engine.config.privacy_mode && vein.core.is_sensitive_filename(e.name)
+                let is_enc = e.name.ends_with(".veinenc")
+                let shown_name = if is_sens {
+                    "•••• (sensitive)"
+                } else if is_enc {
+                    vein.core.vault_display_name(e.name)
+                } else {
+                    e.name.clone()
+                }
+                let row_op: f32 = if e.is_cut { 0.42 } else { 1.0 }
+                let is_new_hl = !st.highlighted_new_path.is_empty() && e.path == st.highlighted_new_path
+                // Note: ZERO transition on selection bg so arrow keys stay 0ms crisp!
+                let row_style = v.style(ui.Style {
+                    bg: .Some(if is_sel { p.surface_selected } else if is_new_hl { p.accent_soft } else { ui.Color.clear() })
+                    hover_bg: .Some(if is_sel { p.surface_selected } else if is_new_hl { p.accent_soft } else { p.surface_hover })
+                    border: if is_new_hl { .Some(p.accent) } else { .None }
+                    border_w: if is_new_hl { 1.5 } else { 0.0 }
+                    radius: R_SM
+                    opacity: row_op
+                    pad: ui.Insets.xy(dm.pad_x, 0.0)
+                })
+                let name_style = v.style(ui.Style {
+                    color: .Some(if is_sens { p.ink_subtle } else { p.ink })
+                    font: ui_font(dm.font_size, if e.is_dir { 1u8 } else { 0u8 }, g)
+                })
+                let meta_style = v.style(ui.Style {
+                    color: .Some(p.ink_muted)
+                    font: ui_font(dm.meta_font_size, 0u8, g)
+                })
+                let meta_mono = v.style(ui.Style {
+                    color: .Some(p.ink_muted)
+                    font: mono_font(dm.meta_font_size - 0.5, false, gm)
+                })
+                let meta_end_style = v.style(ui.Style {
+                    color: .Some(p.ink_muted)
+                    font: mono_font_aligned(dm.meta_font_size - 0.5, false, ui.TextAlign.Right, gm)
+                })
+
+                v.row("row_$i", ui.Box { w: .Fill, h: .Fixed { pt: dm.row_height }, gap: 10.0, align: .Center, style: row_style }) { mut v =>
+                    v.describe(if is_sel { ui.SELECTED | ui.SELECTABLE } else { ui.SELECTABLE }, "${e.name}, ${category_label(e.category)}")
+
+                    draw_entry_glyph_themed(mut v, "ico_$i", e, p, prefs.icon_theme, dm.icon_size, gm)
+                    v.row("rname_wrap_$i", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                        v.text("rn_$i", shown_name, name_style)
+                        if is_enc {
+                            v.system_symbol("renc_$i", "lock.fill", 10.0, 10.0, 1u8, ui.IconTint.Color { color: p.ink_subtle })
+                        }
+                        if is_sens {
+                            let s_st = v.style(ui.Style {
+                                bg: .Some(p.danger_soft)
+                                color: .Some(p.danger)
+                                radius: R_XS
+                                pad: ui.Insets.xy(5.0, 1.0)
+                                font: ui_font(9.5, 2u8, g)
+                            })
+                            v.text("rsens_$i", "Hidden", s_st)
+                        }
+                        if e.is_cut {
+                            let c_st = v.style(ui.Style { color: .Some(p.accent), font: ui_font(10.0, 2u8, g) })
+                            v.text("rcut_$i", "Cut", c_st)
+                        }
+                    }
+                    if show_git_col {
+                        let gb = git_status_text(e.git_state)
+                        v.row("rgit_w_$i", ui.Box { w: .Fixed { pt: 88.0 }, h: .Hug, align: .Center }) { mut v =>
+                            let g_st = v.style(ui.Style {
+                                color: .Some(git_status_color(p, e.git_state))
+                                font: ui_font(dm.meta_font_size, if e.git_state == vein.core.GitFileState.Clean { 0u8 } else { 1u8 }, g)
+                            })
+                            v.text("rg_$i", gb, g_st)
+                        }
+                    }
+                    if prefs.col_kind {
+                        v.text_box("rk_$i", category_label(e.category), .Fixed { pt: 82.0 }, .Hug, meta_style)
+                    }
+                    if prefs.col_ext {
+                        let ext_lbl = if e.is_dir || e.ext.is_empty() { "—" } else { ".${e.ext}" }
+                        v.text_box("rext_$i", ext_lbl, .Fixed { pt: 52.0 }, .Hug, meta_mono)
+                    }
+                    if prefs.col_owner {
+                        let own = if st.engine.config.privacy_mode && !e.owner.is_empty() {
+                            "••••"
+                        } else if e.owner.is_empty() {
+                            "—"
+                        } else {
+                            truncate_label(e.owner, 12u64)
+                        }
+                        v.text_box("rown_$i", own, .Fixed { pt: 88.0 }, .Hug, meta_style)
+                    }
+                    if prefs.col_permissions {
+                        let prm = vein.core.format_permissions(e.permissions, e.permissions_octal, e.is_dir, prefs.permission_format)
+                        let prm_st = if prefs.permission_format == vein.core.PermissionFormat.Human { meta_style } else { meta_mono }
+                        v.row("rprm_w_$i", ui.Box { w: .Fixed { pt: 112.0 }, h: .Hug, align: .Center }) { mut v =>
+                            v.text("rprm_$i", prm, prm_st)
+                        }
+                        if prm != "—" {
+                            attach_hover_tip(mut v, "rprm_w_$i", vein.core.format_permissions_detail(e.permissions, e.permissions_octal, e.is_dir))
+                        }
+                    }
+                    if prefs.col_size {
+                        let sz_txt = if e.is_dir {
+                            "—"
+                        } else if prefs.size_exact {
+                            vein.core.format_exact_bytes(e.size)
+                        } else {
+                            vein.core.format_size(e.size)
+                        }
+                        let sz_tip = if e.is_dir {
+                            ""
+                        } else if prefs.size_exact {
+                            "Size: ${vein.core.format_size(e.size)}"
+                        } else {
+                            "Exact size: ${vein.core.format_exact_bytes(e.size)}"
+                        }
+                        v.row("rs_w_$i", ui.Box { w: .Fixed { pt: 84.0 }, h: .Hug, justify: .End }) { mut v =>
+                            v.text("rs_$i", sz_txt, meta_end_style)
+                        }
+                        if !sz_tip.is_empty() {
+                            attach_hover_tip(mut v, "rs_w_$i", sz_tip)
+                        }
+                    }
+                    if prefs.col_created {
+                        let cre_ns = if e.created_ns > 0i64 { e.created_ns } else { e.modified_ns }
+                        let cre_txt = vein.core.format_date(cre_ns, st.now_ns, prefs.date_format, prefs.clock_format, prefs.use_relative_recent, vein.core.DateContext.List)
+                        let cre_tip = "Created: ${vein.core.format_date(cre_ns, st.now_ns, prefs.date_format, prefs.clock_format, false, vein.core.DateContext.Tooltip)}"
+                        v.row("rc_w_$i", ui.Box { w: .Fixed { pt: 126.0 }, h: .Hug, justify: .End }) { mut v =>
+                            v.text("rc_$i", cre_txt, meta_end_style)
+                        }
+                        attach_hover_tip(mut v, "rc_w_$i", cre_tip)
+                    }
+                    if prefs.col_modified {
+                        let mod_txt = vein.core.format_date(e.modified_ns, st.now_ns, prefs.date_format, prefs.clock_format, prefs.use_relative_recent, vein.core.DateContext.List)
+                        let mod_tip = "Modified: ${vein.core.format_date(e.modified_ns, st.now_ns, prefs.date_format, prefs.clock_format, false, vein.core.DateContext.Tooltip)}"
+                        v.row("rm_w_$i", ui.Box { w: .Fixed { pt: 126.0 }, h: .Hug, justify: .End }) { mut v =>
+                            v.text("rm_$i", mod_txt, meta_end_style)
+                        }
+                        attach_hover_tip(mut v, "rm_w_$i", mod_tip)
+                    }
+                }
+                v.on_input(|move ev: ui.InputEvent| -> ui.Reply<Msg> {
+                    match ev.kind {
+                        ui.InputKind.Down { button, clicks } => {
+                            if button == ui.Button.Left && clicks >= 2u32 {
+                                return ui.Reply.Send(Msg.OpenRow { idx: i })
+                            }
+                            if button == ui.Button.Left {
+                                return ui.Reply.Send(Msg.SelectRowWithMods { idx: i, cmd: ev.mods.cmd, shift: ev.mods.shift })
+                            }
+                            ui.Reply.Pass
+                        }
+                        _ => ui.Reply.Pass
+                    }
+                })
+            }
+            if bot_h > 0.5 {
+                v.spacer("det_vbot", .Fill, .Fixed { pt: bot_h })
+            }
+            // Empty-space click target below rows clears selection!
+            v.row("det_empty_click", ui.Box { w: .Fill, h: .Fixed { pt: 160.0 } }) { mut v =>
+                v.on_click(Msg.ClearSelection)
+            }
+        }
+        v.on_input(|move ev: ui.InputEvent| -> ui.Reply<Msg> {
+            match ev.kind {
+                ui.InputKind.Down { button, .. } => {
+                    if button == ui.Button.Left {
+                        return ui.Reply.Send(Msg.BeginMarquee { x: ev.x, y: ev.y })
+                    }
+                    ui.Reply.Pass
+                }
+                ui.InputKind.Move => {
+                    if st.marquee_active {
+                        return ui.Reply.Send(Msg.UpdateMarquee { x: ev.x, y: ev.y })
+                    }
+                    ui.Reply.Pass
+                }
+                ui.InputKind.Up { .. } => {
+                    if st.marquee_active {
+                        return ui.Reply.Send(Msg.EndMarquee)
+                    }
+                    ui.Reply.Pass
+                }
+                _ => ui.Reply.Pass
+            }
+        })
+        draw_marquee_overlay(st, p, mut v)
+        draw_scroll_fades(mut v, "det_fade", p.canvas, st.scroll_main_y, st.scroll_main_vh, content_h, 20.0, reduced)
+        draw_overlay_scrollbar(mut v, "sb_det", "main", st.scroll_main_y, st.scroll_main_vh, content_h, st, p)
+    }
+    let _ = bw
+}
+
+/// Translucent rubber-band marquee selection rectangle rendered over Details / Gallery while dragging.
+priv fn draw_marquee_overlay(st: AppState, p: Palette, mut v: ui.View<Msg>) {
+    if !st.marquee_active { return }
+    let x0 = if st.marquee_start_x < st.marquee_cur_x { st.marquee_start_x } else { st.marquee_cur_x }
+    let x1 = if st.marquee_start_x > st.marquee_cur_x { st.marquee_start_x } else { st.marquee_cur_x }
+    let y0 = if st.marquee_start_y < st.marquee_cur_y { st.marquee_start_y } else { st.marquee_cur_y }
+    let y1 = if st.marquee_start_y > st.marquee_cur_y { st.marquee_start_y } else { st.marquee_cur_y }
+    let mw = x1 - x0
+    let mh = y1 - y0
+    if mw < 6.0 && mh < 6.0 { return }
+    let wrap_st = v.style(ui.Style {
+        blocks_input: false
+        pad: ui.Insets { left: if x0 > 0.0 { x0 } else { 0.0 }, top: if y0 > 0.0 { y0 } else { 0.0 }, right: 0.0, bottom: 0.0 }
+    })
+    let box_st = v.style(ui.Style {
+        bg: .Some(color_alpha(p.accent, 0.14))
+        border: .Some(color_alpha(p.accent, 0.75))
+        border_w: 1.0
+        radius: R_XS
+    })
+    v.col("marquee_wrap", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .Start, style: wrap_st }) { mut v =>
+        v.rect("marquee_rect", ui.Box { w: .Fixed { pt: mw }, h: .Fixed { pt: mh }, style: box_st })
+    }
+}
+
+/// Borderless Retina Gallery View:
+/// - Zoom slider lives cleanly in the Content Toolbar (no picture-icon toolbar)
+/// - Borderless cards at rest (`hover_bg: surface_hover`, selected gets `surface_selected` + 2pt `accent` thumb ring)
+/// - Width-aware 1-line extension-preserving middle truncation (`fit_label`) inside fixed 16pt box:
+///   NEVER wraps to 2 lines and NEVER clips the size line at any column count `2..=8`!
+/// - Empty-space click deselects (`Msg.ClearSelection`)
+/// - Strict `scroll_gutter` + shadcn scroll-fades + overlay scrollbar
+priv fn draw_gallery_view(
+    st: AppState,
+    p: Palette,
+    prefs: vein.core.ViewPrefs,
+    bw: f32,
+    mut v: ui.View<Msg>
+) {
+    let g = st.has_geist
+    let gm = st.has_geist_mono
+    let reduced = st.engine.config.view.reduced_motion
+
+    if st.entries.is_empty() {
+        let emp = v.style(ui.Style { color: .Some(p.ink_subtle), font: ui_font(13.0, 0u8, g) })
+        v.col("gal_empty", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.on_click(Msg.ClearSelection)
+            v.text("gal_empty_t", "This folder is empty", emp)
+        }
+        return
+    }
+
+    let cols = gallery_cols_for_state(st)
+    let cell_w = gallery_cell_width_for_state(st)
+    let card_h = gallery_card_height_for_state(st)
+    let show_sz = prefs.gallery_columns <= 6u8
+    let thumb_h = cell_w * 0.72
+    let name_pt: f32 = if cell_w < 140.0 { 11.5 } else { 12.0 }
+    let label_avail = if cell_w > 24.0 { cell_w - 16.0 } else { 72.0 }
+
+    let total = st.entries.len()
+    let rows = (total + cols - 1u64) / cols
+    let stride = card_h + 12.0
+    let safe_stride = if stride > 1.0 { stride } else { 160.0 }
+    let first_vis_row: u64 = if st.scroll_main_y > 0.0 { (st.scroll_main_y / safe_stride).to_u64() } else { 0u64 }
+    let vis_rows: u64 = ((st.scroll_main_vh / safe_stride).to_u64()) + 3u64
+    let start_row: u64 = if first_vis_row > 2u64 { first_vis_row - 2u64 } else { 0u64 }
+    let raw_end_row = first_vis_row + vis_rows + 2u64
+    let end_row: u64 = if raw_end_row > rows { rows } else { raw_end_row }
+    let top_h = start_row.to_f32() * safe_stride
+    let bot_h = (rows - end_row).to_f32() * safe_stride
+    let content_h = rows.to_f32() * safe_stride + 28.0
+    let gutter = scroll_gutter(st)
+    let sc_pad = ui.Insets { left: 16.0, top: 14.0, right: 16.0 + gutter, bottom: 14.0 }
+
+    v.stack("gal_sc_wrap", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.scroll("gal_scroll_${st.nav_gen}", ui.Box { w: .Fill, h: .Fill, gap: 12.0, pad: sc_pad }) { mut v =>
+            if top_h > 0.5 {
+                v.spacer("gal_vtop", .Fill, .Fixed { pt: top_h })
+            }
+            for r in start_row..end_row {
+                v.row("grow_$r", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
+                    for c in 0u64..cols {
+                        let i = r * cols + c
+                        if i >= total {
+                            v.spacer("gsp_${r}_$c", .Fill, .Fixed { pt: card_h })
+                        } else {
+                            let e = st.entries[i]
+                            let is_sel = is_index_selected(st, i)
+                            let is_sens = st.engine.config.privacy_mode && vein.core.is_sensitive_filename(e.name)
+                            let is_enc = e.name.ends_with(".veinenc")
+                            let raw_name = if is_sens {
+                                "•••• (sensitive)"
+                            } else if is_enc {
+                                vein.core.vault_display_name(e.name)
+                            } else {
+                                e.name.clone()
+                            }
+                            let is_new_hl = !st.highlighted_new_path.is_empty() && e.path == st.highlighted_new_path
+                            // Borderless card at rest; selection highlights cleanly without heavy card borders
+                            let card_st = v.style(ui.Style {
+                                bg: .Some(if is_sel { p.surface_selected } else if is_new_hl { p.accent_soft } else { ui.Color.clear() })
+                                hover_bg: .Some(if is_sel { p.surface_selected } else if is_new_hl { p.accent_soft } else { p.surface_hover })
+                                border: if is_new_hl { .Some(p.accent) } else { .None }
+                                border_w: if is_new_hl { 1.5 } else { 0.0 }
+                                radius: R_MD + 2.0
+                                opacity: if e.is_cut { 0.42 } else { 1.0 }
+                                pad: ui.Insets.all(6.0)
+                            })
+                            let thumb_box = v.style(ui.Style {
+                                bg: .Some(p.surface)
+                                border: if is_sel { .Some(p.accent) } else { .None }
+                                border_w: if is_sel { 2.0 } else { 0.0 }
+                                radius: R_MD
+                                squircle: true
+                                clip_children: true
+                            })
+                            let img_st = v.style(ui.Style { radius: R_MD })
+                            let name_wrap = v.style(ui.Style { clip_children: true })
+                            let nm_st = v.style(ui.Style {
+                                color: .Some(p.ink)
+                                font: ui_font(name_pt, 1u8, g)
+                            })
+                            let sub_st = v.style(ui.Style {
+                                color: .Some(p.ink_subtle)
+                                font: mono_font(10.5, false, gm)
+                            })
+
+                            v.col("gc_$i", ui.Box { w: .Fill, h: .Fixed { pt: card_h }, gap: 6.0, style: card_st }) { mut v =>
+                                v.describe(if is_sel { ui.SELECTED | ui.SELECTABLE } else { ui.SELECTABLE }, e.name)
+
+                                // Retina Thumbnail frame (4:3, squircle)
+                                v.stack("gth_$i", ui.Box { w: .Fill, h: .Fixed { pt: thumb_h }, style: thumb_box }) { mut v =>
+                                    if st.thumbs.lookup(e.path) is .Some(th) {
+                                        let fit = fit_box(th.width, th.height, cell_w - 12.0, thumb_h)
+                                        v.col("gimg_c_$i", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                                            v.image_styled("gimg_$i", fit, th.image_id, img_st)
+                                        }
+                                    } else {
+                                        v.col("gph_$i", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                                            draw_entry_glyph_themed(mut v, "gico_$i", e, p, prefs.icon_theme, 30.0, gm)
+                                        }
+                                    }
+                                    if e.category == vein.core.FileCategory.Video {
+                                        let badge_wrap = v.style(ui.Style { pad: ui.Insets.all(6.0) })
+                                        let badge_st = v.style(ui.Style {
+                                            bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 0.72))
+                                            radius: R_XS
+                                            pad: ui.Insets.xy(5.0, 2.0)
+                                        })
+                                        let bt = v.style(ui.Style { color: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 1.0)), font: ui_font(9.5, 2u8, g) })
+                                        v.col("gvid_w_$i", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End, style: badge_wrap }) { mut v =>
+                                            v.row("gvid_b_$i", ui.Box { w: .Hug, h: .Hug, gap: 3.0, align: .Center, style: badge_st }) { mut v =>
+                                                v.system_symbol("gvid_p_$i", "play.fill", 8.0, 8.0, 2u8, ui.IconTint.Color { color: ui.Color.srgb(255u8, 255u8, 255u8, 1.0) })
+                                                v.text("gvid_e_$i", vein.core.ascii_lower(e.ext), bt)
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Deterministic 1-line clipped name + non-clipped size line!
+                                v.col("gmeta_$i", ui.Box { w: .Fill, h: .Hug, gap: 2.0, pad: ui.Insets.xy(2.0, 0.0) }) { mut v =>
+                                    v.row("gn_box_$i", ui.Box { w: .Fill, h: .Fixed { pt: 16.0 }, align: .Center, style: name_wrap }) { mut v =>
+                                        v.text("gn_$i", fit_label(raw_name, label_avail, name_pt), nm_st)
+                                    }
+                                    if show_sz {
+                                        let sz = if e.is_dir { "Folder" } else { vein.core.format_size(e.size) }
+                                        v.row("gs_box_$i", ui.Box { w: .Fill, h: .Fixed { pt: 14.0 }, align: .Center }) { mut v =>
+                                            v.text("gs_$i", sz, sub_st)
+                                        }
+                                    }
+                                }
+                            }
+                            v.on_input(|move ev: ui.InputEvent| -> ui.Reply<Msg> {
+                                match ev.kind {
+                                    ui.InputKind.Down { button, clicks } => {
+                                        if button == ui.Button.Left && clicks >= 2u32 {
+                                            return ui.Reply.Send(Msg.OpenRow { idx: i })
+                                        }
+                                        if button == ui.Button.Left {
+                                            return ui.Reply.Send(Msg.SelectRowWithMods { idx: i, cmd: ev.mods.cmd, shift: ev.mods.shift })
+                                        }
+                                        ui.Reply.Pass
+                                    }
+                                    _ => ui.Reply.Pass
+                                }
+                            })
+                        }
+                    }
+                }
+            }
+            if bot_h > 0.5 {
+                v.spacer("gal_vbot", .Fill, .Fixed { pt: bot_h })
+            }
+            // Empty-space click target below grid clears selection!
+            v.row("gal_empty_click", ui.Box { w: .Fill, h: .Fixed { pt: 160.0 } }) { mut v =>
+                v.on_click(Msg.ClearSelection)
+            }
+        }
+        v.on_input(|move ev: ui.InputEvent| -> ui.Reply<Msg> {
+            match ev.kind {
+                ui.InputKind.Down { button, .. } => {
+                    if button == ui.Button.Left {
+                        return ui.Reply.Send(Msg.BeginMarquee { x: ev.x, y: ev.y })
+                    }
+                    ui.Reply.Pass
+                }
+                ui.InputKind.Move => {
+                    if st.marquee_active {
+                        return ui.Reply.Send(Msg.UpdateMarquee { x: ev.x, y: ev.y })
+                    }
+                    ui.Reply.Pass
+                }
+                ui.InputKind.Up { .. } => {
+                    if st.marquee_active {
+                        return ui.Reply.Send(Msg.EndMarquee)
+                    }
+                    ui.Reply.Pass
+                }
+                _ => ui.Reply.Pass
+            }
+        })
+        draw_marquee_overlay(st, p, mut v)
+        draw_scroll_fades(mut v, "gal_fade", p.canvas, st.scroll_main_y, st.scroll_main_vh, content_h, 20.0, reduced)
+        draw_overlay_scrollbar(mut v, "sb_gal", "main", st.scroll_main_y, st.scroll_main_vh, content_h, st, p)
+    }
+    let _ = bw
+}
+
+/// Dual-Pane Split View (`Cmd+\`)
+priv fn draw_split_pane(
+    st: AppState,
+    p: Palette,
+    dm: vein.core.DensityMetrics,
+    bw: f32,
+    mut v: ui.View<Msg>
+) {
+    let g = st.has_geist
+    let gm = st.has_geist_mono
+    let reduced = st.engine.config.view.reduced_motion
+    let hdr_st = v.style(ui.Style {
+        bg: .Some(p.canvas)
+        pad: ui.Insets.xy(10.0, 0.0)
+    })
+    let div_st = v.style(ui.Style { bg: .Some(p.hairline) })
+    let path_st = v.style(ui.Style { color: .Some(p.ink), font: ui_font(12.5, 1u8, g) })
+    let shown_p = if st.engine.config.privacy_mode { redact_path_display(st.split_path) } else { tab_title_for_path(st.split_path) }
+
+    v.col("split_pane", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.row("split_hdr", ui.Box { w: .Fill, h: .Fixed { pt: TITLEBAR_H }, gap: 6.0, align: .Center, style: hdr_st }) { mut v =>
+            v.on_click(Msg.FocusPane { split: true })
+            draw_icon_btn_tip(mut v, "sp_up", "chevron.up", "Parent Folder", p, false, true, reduced, Msg.GoParent)
+            v.text("sp_path", shown_p, path_st)
+            v.spacer("sp_grow", .Fill, .Fixed { pt: 1.0 })
+            draw_close_icon_btn(mut v, "sp_close", "Close Split View", g, p, Msg.ToggleSplitView)
+        }
+        v.spacer_styled("sp_div", .Fill, .Fixed { pt: 1.0 }, div_st)
+
+        v.scroll("split_list", ui.Box { w: .Fill, h: .Fill, gap: 1.0, pad: ui.Insets.xy(8.0, 6.0) }) { mut v =>
+            for i in 0u64..st.split_entries.len() {
+                let e = st.split_entries[i]
+                let is_sel = st.split_focused && match st.split_selected_idx { .Some(s) => s == i, .None => false }
+                let row_st = v.style(ui.Style {
+                    bg: .Some(if is_sel { p.surface_selected } else { ui.Color.clear() })
+                    hover_bg: .Some(if is_sel { p.surface_selected } else { p.surface_hover })
+                    radius: R_SM
+                    pad: ui.Insets.xy(8.0, 0.0)
+                })
+                let nm_st = v.style(ui.Style { color: .Some(p.ink), font: ui_font(dm.font_size - 0.5, if e.is_dir { 1u8 } else { 0u8 }, g) })
+                let mt_st = v.style(ui.Style { color: .Some(p.ink_subtle), font: mono_font(11.0, false, gm) })
+                v.row("sprow_$i", ui.Box { w: .Fill, h: .Fixed { pt: dm.row_height }, gap: 8.0, align: .Center, style: row_st }) { mut v =>
+                    v.on_click(Msg.SelectSplitRow { idx: i })
+                    draw_entry_glyph(mut v, "spico_$i", e, p, dm.icon_size - 1.0)
+                    v.text("spn_$i", e.name, nm_st)
+                    v.spacer("spsp_$i", .Fill, .Fixed { pt: 1.0 })
+                    v.text("spsz_$i", if e.is_dir { "—" } else { vein.core.format_size(e.size) }, mt_st)
+                }
+                v.on_input(|move ev: ui.InputEvent| -> ui.Reply<Msg> {
+                    match ev.kind {
+                        ui.InputKind.Down { button, clicks } => {
+                            if button == ui.Button.Left && clicks >= 2u32 {
+                                return ui.Reply.Send(Msg.OpenSplitRow { idx: i })
+                            }
+                            if button == ui.Button.Left {
+                                return ui.Reply.Send(Msg.SelectSplitRow { idx: i })
+                            }
+                            ui.Reply.Pass
+                        }
+                        _ => ui.Reply.Pass
+                    }
+                })
+            }
+        }
+    }
+    let _ = bw
+}
+
+/// Crisp 1:1 square Close button using Geist Sans `"✕"`.
+pub fn draw_close_icon_btn(
+    mut v: ui.View<Msg>,
+    key: str,
+    a11y_label: str,
+    has_geist: bool,
+    p: Palette,
+    move msg: Msg
+) {
+    let st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(p.surface_hover)
+        radius: R_SM
+    })
+    let txt = v.style(ui.Style {
+        color: .Some(p.ink_muted)
+        font: ui_font(12.5, 1u8, has_geist)
+    })
+    v.row(key, ui.Box { w: .Fixed { pt: 26.0 }, h: .Fixed { pt: 26.0 }, align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(move msg)
+        v.describe(ui.SELECTABLE, a11y_label)
+        v.text("${key}_x", "✕", txt)
+    }
+}
+
+/// Renders an Entry's glyph with custom folder color tint & custom SF Symbol when present!
+pub fn draw_entry_glyph(
+    mut v: ui.View<Msg>,
+    key: str,
+    e: vein.core.Entry,
+    p: Palette,
+    size: f32
+) {
+    if e.is_dir {
+        let col = if e.folder_color > 0u8 {
+            folder_tint_color(p, e.folder_color)
+        } else {
+            p.icon_folder
+        }
+        let sym = if !e.folder_icon.is_empty() {
+            e.folder_icon.clone()
+        } else {
+            "folder"
+        }
+        v.row(key, ui.Box { w: .Fixed { pt: size + 2.0 }, h: .Fixed { pt: size + 2.0 }, align: .Center, justify: .Center }) { mut v =>
+            v.system_symbol("${key}_s", sym, size, size - 1.0, 1u8, ui.IconTint.Color { color: col })
+        }
+    } else {
+        draw_file_glyph(mut v, key, e.category, p, size)
+    }
+}
+
+/// Theme-aware entry glyph (Monochrome | Vivid | BrandBadges). Explicit user folder colors always win.
+pub fn draw_entry_glyph_themed(
+    mut v: ui.View<Msg>,
+    key: str,
+    e: vein.core.Entry,
+    p: Palette,
+    theme: vein.core.IconTheme,
+    size: f32,
+    has_geist_mono: bool
+) {
+    let badge = vein.core.file_icon_badge(e.is_dir, e.ext, e.category)
+    let brand_col = color_from_hex(badge.hex_color, p.ink_muted)
+    let user_folder_col = e.is_dir && e.folder_color > 0u8
+    let box_w: f32 = if theme == vein.core.IconTheme.BrandBadges { size + 8.0 } else { size + 2.0 }
+    let col = if user_folder_col {
+        folder_tint_color(p, e.folder_color)
+    } else if theme == vein.core.IconTheme.Monochrome {
+        p.ink_muted
+    } else {
+        brand_col
+    }
+    let sym = if e.is_dir {
+        if !e.folder_icon.is_empty() {
+            e.folder_icon.clone()
+        } else if theme == vein.core.IconTheme.Monochrome {
+            "folder"
+        } else {
+            "folder.fill"
+        }
+    } else if theme == vein.core.IconTheme.Monochrome {
+        glyph_symbol_for_category(e.category)
+    } else {
+        badge.symbol.clone()
+    }
+
+    if theme == vein.core.IconTheme.BrandBadges && !e.is_dir {
+        let n = if badge.badge.len() > 0u64 { badge.badge.len().to_f32() } else { 1.0 }
+        let fit_pt = (box_w - 5.0) / (n * 0.64)
+        let max_pt = size * 0.52
+        let raw_pt = if fit_pt < max_pt { fit_pt } else { max_pt }
+        let badge_pt: f32 = if raw_pt < 6.5 { 6.5 } else { raw_pt }
+        let pill_st = v.style(ui.Style {
+            bg: .Some(color_alpha(brand_col, 0.16))
+            border: .Some(color_alpha(brand_col, 0.45))
+            border_w: 1.0
+            radius: 4.0
+        })
+        let txt_st = v.style(ui.Style {
+            color: .Some(brand_col)
+            font: mono_font(badge_pt, true, has_geist_mono)
+        })
+        v.row(key, ui.Box { w: .Fixed { pt: box_w }, h: .Fixed { pt: size + 2.0 }, align: .Center, justify: .Center }) { mut v =>
+            v.row("${key}_pill", ui.Box { w: .Fill, h: .Fixed { pt: size * 0.78 + 2.0 }, align: .Center, justify: .Center, style: pill_st }) { mut v =>
+                v.text("${key}_bt", badge.badge, txt_st)
+            }
+        }
+        return
+    }
+
+    v.row(key, ui.Box { w: .Fixed { pt: box_w }, h: .Fixed { pt: size + 2.0 }, align: .Center, justify: .Center }) { mut v =>
+        v.system_symbol("${key}_s", sym, size, size - 1.0, 1u8, ui.IconTint.Color { color: col })
+    }
+}
+
+/// Sleek minimal T3/Linear-style vector SF Symbol glyph.
+pub fn draw_file_glyph(
+    mut v: ui.View<Msg>,
+    key: str,
+    cat: vein.core.FileCategory,
+    p: Palette,
+    size: f32
+) {
+    let col = glyph_color_for_category(p, cat)
+    let sym = glyph_symbol_for_category(cat)
+    v.row(key, ui.Box { w: .Fixed { pt: size + 2.0 }, h: .Fixed { pt: size + 2.0 }, align: .Center, justify: .Center }) { mut v =>
+        v.system_symbol("${key}_s", sym, size, size - 1.0, 1u8, ui.IconTint.Color { color: col })
+    }
+}
+
+/// Neutral ink-primary or quiet ghost-secondary action button (NO blue buttons per T3 design audit!).
+pub fn draw_action_btn(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    primary: bool,
+    has_geist: bool,
+    p: Palette,
+    move msg: Msg
+) {
+    let st = v.style(ui.Style {
+        bg: .Some(if primary { p.ink } else { ui.Color.clear() })
+        hover_bg: .Some(if primary { p.ink_muted } else { p.surface_hover })
+        pressed_opacity: .Some(0.84)
+        border: if primary { .None } else { .Some(p.border_strong) }
+        border_w: if primary { 0.0 } else { 1.0 }
+        radius: R_SM
+        pad: ui.Insets.xy(12.0, 6.0)
+    })
+    let txt = v.style(ui.Style {
+        color: .Some(if primary { p.canvas } else { p.ink })
+        font: ui_font(12.5, if primary { 2u8 } else { 1u8 }, has_geist)
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: CTRL_H }, align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(move msg)
+        v.describe(ui.SELECTABLE, label)
+        v.text("${key}_t", label, txt)
+    }
+}
+
+pub fn draw_compact_btn(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    primary: bool,
+    has_geist: bool,
+    p: Palette,
+    move msg: Msg
+) {
+    let st = v.style(ui.Style {
+        bg: .Some(if primary { p.ink } else { p.surface })
+        hover_bg: .Some(if primary { p.ink_muted } else { p.surface_hover })
+        pressed_opacity: .Some(0.84)
+        radius: R_SM
+        pad: ui.Insets.xy(9.0, 4.0)
+    })
+    let txt = v.style(ui.Style {
+        color: .Some(if primary { p.canvas } else { p.ink })
+        font: ui_font(11.5, 1u8, has_geist)
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(move msg)
+        v.describe(ui.SELECTABLE, label)
+        v.text("${key}_t", label, txt)
+    }
+}
+
+pub fn draw_pill(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    active: bool,
+    has_geist: bool,
+    p: Palette,
+    bw: f32,
+    move msg: Msg
+) {
+    let st = v.style(ui.Style {
+        bg: .Some(if active { p.surface_active } else { ui.Color.clear() })
+        hover_bg: .Some(if active { p.surface_active } else { p.surface_hover })
+        border: .Some(if active { p.border_strong } else { p.hairline })
+        border_w: bw
+        radius: R_SM
+        pad: ui.Insets.xy(9.0, 4.0)
+    })
+    let txt = v.style(ui.Style {
+        color: .Some(if active { p.ink } else { p.ink_muted })
+        font: ui_font(12.0, if active { 1u8 } else { 0u8 }, has_geist)
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Hug, align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(move msg)
+        v.describe(if active { ui.SELECTED | ui.SELECTABLE } else { ui.SELECTABLE }, label)
+        v.text("${key}_t", label, txt)
+    }
+}
+
+pub fn consume_modal_card_clicks(mut v: ui.View<Msg>) {
+    v.on_input(|move ev: ui.InputEvent| -> ui.Reply<Msg> {
+        match ev.kind {
+            ui.InputKind.Down { .. } => ui.Reply.Take
+            _ => ui.Reply.Pass
+        }
+    })
+}
+
+pub fn fit_box(img_w: u64, img_h: u64, max_w: f32, max_h: f32) -> ui.Size {
+    if img_w == 0u64 || img_h == 0u64 {
+        return ui.Size { w: max_w, h: max_h }
+    }
+    let fw = img_w.to_f32()
+    let fh = img_h.to_f32()
+    let sx = max_w / fw
+    let sy = max_h / fh
+    let scale = if sx < sy { sx } else { sy }
+    let w = fw * scale
+    let h = fh * scale
+    ui.Size { w: if w < 16.0 { 16.0 } else { w }, h: if h < 16.0 { 16.0 } else { h } }
+}
+
+/// Width-aware 1-line middle truncation preserving file extensions (e.g. `SCR-2025…jtua.png`).
+/// Guarantees Gallery & Inspector titles NEVER wrap to 2 lines or clip sibling metadata!
+pub fn fit_label(name: str, avail_px: f32, pt: f32) -> str {
+    let char_w = pt * 0.56
+    let max_chars = if char_w > 1.0 { (avail_px / char_w).to_u64() } else { 18u64 }
+    let safe_max = if max_chars < 8u64 { 8u64 } else { max_chars }
+    if name.len() <= safe_max { return name.clone() }
+
+    // Find extension dot if present (keep suffix including `.ext` + 3 stem chars)
+    let dot_pos: Option<u64> = .None
+    for i in 1u64..name.len() {
+        if name.byte(i) == 46u8 { dot_pos = .Some(i) }
+    }
+    let tail_keep: u64 = match dot_pos {
+        .Some(dp) => {
+            let ext_len = name.len() - dp
+            let want = if ext_len <= 6u64 { ext_len + 3u64 } else { 6u64 }
+            if want < safe_max - 3u64 { want } else { safe_max / 2u64 }
+        }
+        .None => safe_max / 3u64
+    }
+    let head_keep = if safe_max > tail_keep + 2u64 { safe_max - tail_keep - 1u64 } else { 3u64 }
+    let h_end = name.floor_char_boundary(head_keep)
+    let raw_t_start = if name.len() > tail_keep { name.len() - tail_keep } else { h_end }
+    let t_start = name.floor_char_boundary(raw_t_start)
+    if t_start <= h_end { return truncate_label(name, safe_max) }
+    let head: view str = name[0u64..h_end]
+    let tail: view str = name[t_start..name.len()]
+    "${head.to_owned()}…${tail.to_owned()}"
+}
+
+pub fn sort_arrow(prefs: vein.core.ViewPrefs, col: vein.core.SortBy) -> str {
+    if prefs.sort_by != col { return "" }
+    if prefs.sort_dir == vein.core.SortDir.Asc { " ↑" } else { " ↓" }
+}
+
+pub fn redact_path_display(path: str) -> str {
+    if !path.starts_with("/Users/") { return path.clone() }
+    let parts = path.split("/")
+    if parts.len() < 3u64 { return path.clone() }
+    let out: Vec<str> = []
+    for i in 0u64..parts.len() {
+        if i == 2u64 { out.push("••••") } else { out.push(parts[i].clone()) }
+    }
+    std.text.join(out, "/")
+}
+
+pub fn truncate_label(s: str, max_bytes: u64) -> str {
+    if s.len() <= max_bytes { return s.clone() }
+    let cut = s.floor_char_boundary(max_bytes)
+    let prefix: view str = s[0u64..cut]
+    "${prefix.to_owned()}…"
+}
