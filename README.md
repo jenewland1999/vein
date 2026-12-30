@@ -2,7 +2,7 @@
 
 An experimental, developer-first macOS Finder replacement written in **Blood** (`v0.0.19`) with a thin Objective-C / AppKit / Metal native bridge.
 
-> **Status:** Early work in progress — functional prototype with many rough edges and known UI/UX issues still being worked through.
+> **Warning — Experimental / Use at Your Own Risk:** This entire project is an early, experimental work in progress with rough edges and known bugs. File operations, permanent delete, archive handling, and the custom Encrypted Vault cryptography (`vein_pqc.c`) are **unaudited** — do not rely on Vein as your sole backup or for irreplaceable/sensitive data.
 
 ## Highlights
 
